@@ -1,0 +1,1 @@
+{"command": ["bash", "tests/fm-omnigent.test.sh", "--claude-accounts"], "duration_ms": 94992, "exit": 0, "gate_skip": false}

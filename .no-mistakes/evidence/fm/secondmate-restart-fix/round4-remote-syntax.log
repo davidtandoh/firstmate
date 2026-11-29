@@ -1,0 +1,2 @@
+command: bash -n tests/fm-remote-secondmate-trace-context.test.sh
+exit: 0

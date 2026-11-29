@@ -1,0 +1,2 @@
+Omnigent preflight stage=status elapsed_ms=962 bound_s=20 exit=2
+error: Omnigent launch: agent-kit observe serve is unavailable: serve_processes_partial

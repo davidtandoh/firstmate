@@ -1,0 +1,5 @@
+ok - explicit null clears the Claude reserve consistently before stop and at replacement launch
+ok - fm-control relaunch: a signed-out worker account pin refuses before the old agent stops
+ok - fm-control relaunch: the replacement follows the home's current worker account pin
+ok - fm-control relaunch: a Claude secondmate under Omnigent relaunches on its own ordinary or enforced pin and refuses unusable accounts before stopping
+ok - fm-control relaunch: a declared-account Claude ship or scout relaunches under enforcing Omnigent and refuses before stopping otherwise
