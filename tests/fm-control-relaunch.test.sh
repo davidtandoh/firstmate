@@ -1513,6 +1513,123 @@ SH
   pass "fm-control relaunch: mate pins are re-read for Claude and Pi, and unusable pins refuse before stopping the agent"
 }
 
+# A Claude secondmate in a home that declares config/claude-accounts, with
+# Omnigent on, relaunches on its own per-secondmate pin: `ordinary` and a
+# declared directory both launch through the daemon's verified account
+# enforcement. No pin, an invalid, missing or signed-out root, a daemon without the
+# enforcement capability, and a home-wide config/claude-account all refuse
+# while the running mate is still alive.
+test_omnigent_secondmate_account_pin_relaunch() {
+  local dir out rc id=rl-sm-omni pin case_name needle literal
+  dir=$(new_case sm-omni-account "$id")
+  add_ship_task "$dir" "$id" claude
+  ( . "$ROOT/tests/omnigent-fixture.sh"; fm_test_omnigent_service "$dir/serve" "$dir/fakebin" )
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" \
+    "$dir/home/config/secondmate-accounts/$id" "$dir/work" "$dir/signed-out"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  : > "$dir/work/.credentials.json"
+  printf 'ordinary\n%s\n' "$dir/work" > "$dir/home/config/claude-accounts"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\n'
+    printf 'omnigent=on\nspawn_gen=s1.1.1\nomnigent_session=%s\nomnigent_server=http://127.0.0.1:6767\n' \
+      eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  } > "$dir/home/state/$id.meta"
+  pin="$dir/home/config/secondmate-accounts/$id/claude-account"
+
+  relaunch_omni() {
+    OMNI_SESSION_STATE=native-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" run_control "$dir" "$id" relaunch
+  }
+  refuse_before_stop() {  # <case> <needle>
+    cp "$dir/home/state/$id.meta" "$dir/meta-before"
+    : > "$dir/fake/literal"
+    printf claude > "$dir/fake/command"
+    out=$(relaunch_omni); rc=$?
+    expect_code 1 "$rc" "the $1 relaunch must refuse"$'\n'"$out"
+    assert_contains "$out" "$2" "the $1 refusal should say why"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "the $1 refusal must leave the running mate alive"
+    [ ! -s "$dir/fake/literal" ] || fail "the $1 refusal must send no lifecycle input"
+    cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the $1 refusal must preserve metadata"
+  }
+
+  refuse_before_stop 'unpinned' "secondmate $id needs its own pin in config/secondmate-accounts/$id/claude-account"
+
+  for case_name in ordinary declared; do
+    if [ "$case_name" = ordinary ]; then printf 'ordinary\n' > "$pin"; else printf '%s\n' "$dir/work" > "$pin"; fi
+    # The fixture never runs the replacement's launch, so give each
+    # incarnation the session a real launch would have recorded.
+    [ -n "$(meta_field "$dir" "$id" omnigent_session)" ] ||
+      printf 'omnigent_session=%s\nomnigent_server=http://127.0.0.1:6767\n' \
+        eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee >> "$dir/home/state/$id.meta"
+    : > "$dir/fake/literal"
+    printf claude > "$dir/fake/command"
+    out=$(relaunch_omni); rc=$?
+    expect_code 0 "$rc" "the $case_name-pinned secondmate should relaunch under Omnigent"$'\n'"$out"
+    literal=$(cat "$dir/fake/literal")
+    assert_contains "$literal" "fm-omnigent.sh' run claude" "the $case_name replacement must launch through Omnigent"
+    if [ "$case_name" = ordinary ]; then
+      assert_contains "$literal" "-u CLAUDE_CONFIG_DIR" "the ordinary replacement must clear the account selector"
+      [ "$(meta_field "$dir" "$id" account)" = ordinary ] || fail "the record must name the ordinary pin"
+    else
+      assert_contains "$literal" "CLAUDE_CONFIG_DIR='$dir/work'" "the declared replacement must select the pinned root"
+      [ "$(meta_field "$dir" "$id" account)" = "$dir/work" ] || fail "the record must name the pinned root"
+    fi
+    [ "$(meta_field "$dir" "$id" omnigent)" = on ] || fail "the $case_name replacement lost wrapping"
+  done
+
+  rm -f "$dir/home/state/.omnigent-capabilities-claude.json"
+  OMNI_HELP='  --env KEY=VALUE' refuse_before_stop 'unenforced' 'lacks verified exact Claude account enforcement'
+  rm -f "$dir/home/state/.omnigent-capabilities-claude.json"
+  for case_name in invalid missing signed-out; do
+    case "$case_name" in
+      invalid) printf 'relative/claude\n' > "$pin"; needle="must hold 'ordinary' or one absolute path" ;;
+      missing) printf '%s\n' "$dir/absent" > "$pin"; needle="must name a readable, searchable existing directory" ;;
+      signed-out) printf '%s\n' "$dir/signed-out" > "$pin"; needle="pins Claude workers to $dir/signed-out, which is not signed in" ;;
+    esac
+    refuse_before_stop "$case_name" "$needle"
+  done
+
+  rm "$dir/home/config/claude-accounts" "$pin"
+  printf 'ordinary\n' > "$dir/home/config/claude-account"
+  refuse_before_stop 'home-pinned' 'Omnigent cannot enforce config/claude-account credential removal'
+  pass "fm-control relaunch: a Claude secondmate under Omnigent relaunches on its own ordinary or enforced pin and refuses unusable accounts before stopping"
+}
+
+# A Claude ship or scout launched on a declared config/claude-accounts entry
+# under Omnigent relaunches on its recorded account when the daemon reports
+# exact account enforcement, and refuses before stopping when it does not.
+test_omnigent_account_list_ship_scout_relaunch() {
+  local dir out rc kind id
+  for kind in ship scout; do
+    id="rl-omni-list-$kind"
+    dir=$(new_case "omni-list-$kind" "$id")
+    add_listed_task "$dir" "$id" "$dir/first"
+    ( . "$ROOT/tests/omnigent-fixture.sh"; fm_test_omnigent_service "$dir/serve" "$dir/fakebin" )
+    printf 'kind=%s\nomnigent=on\nspawn_gen=s1.1.1\nomnigent_session=%s\nomnigent_server=http://127.0.0.1:6767\n' \
+      "$kind" ffffffffffffffffffffffffffffffff >> "$dir/home/state/$id.meta"
+    cp "$dir/home/state/$id.meta" "$dir/meta-before"
+    out=$(OMNI_HELP='  --env KEY=VALUE' OMNI_SESSION_STATE=native-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" \
+      run_control "$dir" "$id" relaunch --note "unenforced $kind"); rc=$?
+    expect_code 1 "$rc" "an unenforced $kind relaunch must refuse"$'\n'"$out"
+    assert_contains "$out" 'lacks verified exact Claude account enforcement' "the unenforced $kind refusal should say why"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "the unenforced $kind refusal must leave the running agent alive"
+    [ ! -s "$dir/fake/literal" ] || fail "the unenforced $kind refusal must send no lifecycle input"
+    cmp -s "$dir/meta-before" "$dir/home/state/$id.meta" || fail "the unenforced $kind refusal must preserve metadata"
+    rm -f "$dir/home/state/.omnigent-capabilities-claude.json"
+    out=$(OMNI_SESSION_STATE=native-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" \
+      run_control "$dir" "$id" relaunch --note "enforced $kind"); rc=$?
+    expect_code 0 "$rc" "an enforced $kind relaunch on its declared account should succeed"$'\n'"$out"
+    assert_contains "$(cat "$dir/fake/literal")" "CLAUDE_CONFIG_DIR='$dir/first'" "the $kind replacement must keep its recorded account"
+    assert_contains "$(cat "$dir/fake/literal")" "fm-omnigent.sh' run claude" "the $kind replacement must launch through Omnigent"
+    [ "$(meta_field "$dir" "$id" account)" = "$dir/first" ] || fail "the $kind record must keep its declared account"
+  done
+  pass "fm-control relaunch: a declared-account Claude ship or scout relaunches under enforcing Omnigent and refuses before stopping otherwise"
+}
+
 test_pi_exclude_tools_follow_the_relaunch() {
   local dir out rc id=rl-pi-excl
   dir=$(new_case pi-exclude "$id")
@@ -3914,6 +4031,8 @@ if [ "${1:-}" = --claude-accounts ]; then
   test_claude_floor_null_relaunch
   test_signed_out_worker_account_pin_refuses_before_stop
   test_worker_account_pin_follows_the_relaunch
+  test_omnigent_secondmate_account_pin_relaunch
+  test_omnigent_account_list_ship_scout_relaunch
   exit 0
 fi
 
@@ -3956,6 +4075,8 @@ test_account_list_relaunch_reuses_the_recorded_account
 test_account_list_relaunch_moves_only_on_explicit_account
 test_account_list_relaunch_refusals_happen_before_stop
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
+test_omnigent_secondmate_account_pin_relaunch
+test_omnigent_account_list_ship_scout_relaunch
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops

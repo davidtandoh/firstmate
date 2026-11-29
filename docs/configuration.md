@@ -824,6 +824,7 @@ A remote route can register a binding to launch through this home's Omnigent ser
 Omnigent's native environment interface is additive.
 Firstmate refuses wrapped launches when `config/launch-env-allowlist` is enabled or when a Claude launch has `config/claude-account`, because those contracts require removal of inherited credentials or variables.
 Do not remove a required account pin to bypass this refusal.
+For supported account selection, see [declared Claude accounts](#several-claude-accounts-configclaude-accounts) and [per-secondmate account pins](#per-secondmate-account-pins).
 The Kit owns content capture, redaction, export, and MLflow availability.
 The [launch architecture](omnigent.md) describes the boundary and [session titles](omnigent.md#session-titles); `bin/fm-omnigent.sh --help` owns exact command mechanics.
 
@@ -1932,7 +1933,7 @@ Firstmate never picks an entry by default, by file order, or from the ambient ac
 The named entry passes the same refusals as a pin before anything launches: its directory must exist, a raw Claude command must not override it, and `claude auth status` must say it is signed in, with the stripped environment and credential unsetting described above.
 An undeclared, missing, or signed-out entry refuses rather than falling back to another entry or the ambient account.
 The spawn line and the task record carry the entry as `account=`.
-Omnigent spawn preflight and launch use the same selected directory, or an unset selector for `ordinary`, under the [account-enforcement requirements](#automatic-claude-accounts).
+Omnigent spawn, relaunch, and recovery preflight and launch use the same selected directory, or an unset selector for `ordinary`, under the [account-enforcement requirements](#automatic-claude-accounts).
 
 A relaunch or recovery of that task keeps its recorded account, re-checking that it is still declared and signed in before the running worker stops.
 To move a task to another declared account, for example when its own account is exhausted, relaunch it explicitly with `bin/fm-control.sh <id> relaunch --account <entry> --note <text>`; nothing moves a running task automatically.
@@ -1940,6 +1941,7 @@ A task with no recorded account, or one whose account is no longer declared, ref
 
 The list covers Claude ships and scouts only.
 A local secondmate's own agent never draws from it: under a list it needs its own [per-secondmate account pin](#per-secondmate-account-pins), and `--account` refuses for every secondmate, local or remote.
+An unpinned secondmate does not default to `ordinary`, because the list makes every entry, including `ordinary`, an explicit spending choice, and the list need not declare `ordinary` at all.
 Other runners ignore the list, and `--account` refuses for them.
 Like the single pin, the list is not inherited into secondmate homes.
 
@@ -1961,8 +1963,12 @@ Every spawn, control-plane relaunch, and automatic recovery reads the durable se
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
 The relaunch checks the selected pin before stopping the current agent.
 
+Under Omnigent, Claude per-secondmate pins use the [account-enforcement requirements](#automatic-claude-accounts): `ordinary` needs no account selector or enforcement capability; a pinned directory requires verified exact account enforcement before spawn, relaunch, or recovery.
+The separate home-wide pin refusal remains as described in [Omnigent launch mode](#omnigent-launch-mode-configomnigent--fm_omnigent).
+
 Per-secondmate pins stay in the primary home and are not inherited or copied into the secondmate's home.
 A matching primary-side per-secondmate pin for a remote route refuses before remote launch, because its account must be configured on that host instead.
+On that host, the remote secondmate's own launch reads its own home's configuration, so a remote home that declares `config/claude-accounts` needs the mate's pin at `config/secondmate-accounts/<id>/claude-account` in that remote home.
 
 ### Per-secondmate omp profile
 
