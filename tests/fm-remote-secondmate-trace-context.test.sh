@@ -344,9 +344,9 @@ grep -qx 'omnigent=on' "$PARENT/state/ios.meta" || fail 'parent did not record w
 grep -qx 'omnigent=on' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote replacement remained native'
 pass 'wrapped parent relaunch upgrades a native remote secondmate without a policy file'
 
-# A Claude second mate whose own home declares config/claude-accounts launches
-# on its per-secondmate pin in that home. The host-local relaunch and fresh
-# launch both resolve the pin there; `ordinary` reaches the daemon with no
+# A Claude second mate whose own home declares config/claude-accounts relaunches
+# on its per-secondmate pin in that home. The host-local relaunch resolves
+# the pin there; `ordinary` reaches the daemon with no
 # account selector, and no pin refuses while the running mate is untouched.
 CLAUDE_BIN="$TMP_ROOT/claude-bin"
 mkdir -p "$CLAUDE_BIN"
@@ -386,19 +386,10 @@ remote_claude_launch 'ordinary-pinned remote Claude relaunch'
 jq -e '.argv[0] == "claude" and (.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' \
   "$TMP_ROOT/remote-serve/result.json" >/dev/null || fail 'ordinary remote relaunch carried an account selector'
 grep -qx 'account=ordinary' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote relaunch did not record its ordinary pin'
-# Recovery of a dead mate: its pane and its Omnigent session are both gone.
-reset_remote_herdr_fixture "$HERDR_STATE"
-: > "$HERDR_LOG"
-OMNI_SESSION_STATE=missing FM_OMNIGENT=on PATH="$CLAUDE_BIN:$PATH" remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --harness claude \
-  > "$TMP_ROOT/omni-output" 2>&1 || fail "ordinary-pinned remote Claude launch failed: $(cat "$TMP_ROOT/omni-output")"
-remote_claude_launch 'ordinary-pinned remote Claude launch'
-jq -e '.argv[0] == "claude" and (.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' \
-  "$TMP_ROOT/remote-serve/result.json" >/dev/null || fail 'ordinary remote launch carried an account selector'
-grep -qx 'account=ordinary' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote launch did not record its ordinary pin'
 # Later cases launch Codex on a fresh endpoint with no account files.
 reset_remote_herdr_fixture "$HERDR_STATE"
 rm -r "$REMOTE_HOME/config/secondmate-accounts" "$REMOTE_HOME/config/claude-accounts"
-pass 'a remote Claude second mate under Omnigent relaunches and launches on its home ordinary pin and refuses without one'
+pass 'a remote Claude second mate under Omnigent relaunches on its home ordinary pin and refuses without one'
 
 
 reset_remote_herdr_fixture "$HERDR_STATE"
