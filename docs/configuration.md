@@ -824,7 +824,7 @@ A remote route can register a binding to launch through this home's Omnigent ser
 Omnigent's native environment interface is additive.
 Firstmate refuses wrapped launches when `config/launch-env-allowlist` is enabled or when a Claude launch has `config/claude-account`, because those contracts require removal of inherited credentials or variables.
 Do not remove a required account pin to bypass this refusal.
-A declared [`config/claude-accounts`](#several-claude-accounts-configclaude-accounts) entry and a [per-secondmate account pin](#per-secondmate-account-pins) are not refused, because the daemon enforces them instead: `ordinary` sends no account selector, and a directory needs the daemon's verified [account enforcement](#automatic-claude-accounts).
+For supported account selection, see [declared Claude accounts](#several-claude-accounts-configclaude-accounts) and [per-secondmate account pins](#per-secondmate-account-pins).
 The Kit owns content capture, redaction, export, and MLflow availability.
 The [launch architecture](omnigent.md) describes the boundary and [session titles](omnigent.md#session-titles); `bin/fm-omnigent.sh --help` owns exact command mechanics.
 
@@ -1963,10 +1963,8 @@ Every spawn, control-plane relaunch, and automatic recovery reads the durable se
 After changing a live mate's pin, use `bin/fm-control.sh <id> relaunch` to apply it.
 The relaunch checks the selected pin before stopping the current agent.
 
-Under Omnigent, a Claude per-secondmate pin of `ordinary` launches with no account selector, the same way a declared `ordinary` entry does.
-A pinned directory launches only when the daemon reports exact Claude account enforcement, the same requirement a declared `config/claude-accounts` entry meets.
-On a daemon without that enforcement, spawn, relaunch, and recovery refuse before anything starts or stops.
-A home-wide `config/claude-account` still refuses under Omnigent, as [Omnigent launch mode](#omnigent-launch-mode-configomnigent--fm_omnigent) describes.
+Under Omnigent, Claude per-secondmate pins use the [account-enforcement requirements](#automatic-claude-accounts): `ordinary` needs no account selector or enforcement capability; a pinned directory requires verified exact account enforcement before spawn, relaunch, or recovery.
+The separate home-wide pin refusal remains as described in [Omnigent launch mode](#omnigent-launch-mode-configomnigent--fm_omnigent).
 
 Per-secondmate pins stay in the primary home and are not inherited or copied into the secondmate's home.
 A matching primary-side per-secondmate pin for a remote route refuses before remote launch, because its account must be configured on that host instead.

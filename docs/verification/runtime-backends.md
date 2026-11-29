@@ -721,7 +721,12 @@ skip-runner: pi-signed is not installed, so its pin check was not exercised
 This synthetic-root check verifies the vendor status classifier, not access to a user's macOS Keychain from every runtime session.
 `tests/fm-claude-accounts.test.sh` verifies exact explicit selectors, preserved login environment, and partial quota evidence.
 `tests/fm-worker-account.test.sh` executes automatic native child commands under conflicting daemon credentials and selectors and verifies that homes without the second login directory perform no automatic authentication or account selection.
-`tests/fm-omnigent.test.sh` verifies exact non-empty account forwarding, omission of empty and unset personal-account selectors for Omnigent ships and scouts, and signed-out refusal before task creation.
+`tests/fm-omnigent.test.sh` covers exact non-empty account forwarding, omission of empty and unset personal-account selectors for Omnigent ships and scouts, and signed-out refusal before task creation.
+Its secondmate fixtures also cover ordinary and directory pins on the local fresh-launch path used by recovery, plus missing-pin and unenforced-directory refusals.
+`bash tests/fm-control-relaunch.test.sh --claude-accounts` selects simulated secondmate pin and declared-account ship/scout relaunch cases, including unusable-account refusals before stopping the running worker.
+`tests/fm-remote-secondmate-trace-context.test.sh` contains remote ordinary-pin relaunch and no-pin refusal fixtures.
+Its remote fresh Claude launch variant is skipped by default because the remote endpoint check reports unknown state before account selection; `FM_TEST_REMOTE_FRESH_LAUNCH=1` enables that unverified variant.
+The restart fix is verified by simulation only; live secondmate restart and declared-account worker relaunch remain unverified.
 Secondmate account pins retain their existing account ownership; other harnesses do not use automatic Claude account selection.
 ## Claude worker tool exclusions
 
