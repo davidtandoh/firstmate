@@ -1130,6 +1130,64 @@ for lane in guidex home; do
     fi
   done
 done
+jq -n --arg root "$spawn_home/user-home/.claude_b" \
+  '{providers:{"claude-work":{kind:"subscription",cli:"claude",config_dir:$root}}}' \
+  > "$TMP_ROOT/serve/config/config.yaml"
+printf '%s\nordinary\n' "$spawn_home/user-home/.claude_b" > "$spawn_home/config/claude-accounts"
+for kind in ship scout; do
+  for entry in "$spawn_home/user-home/.claude_b" ordinary; do
+    id="omni-declared-$kind-${entry##*/}"
+    fm_test_spawn_brief "$spawn_home" "$id"
+    args=(--mode no-mistakes --yolo off)
+    [ "$kind" != scout ] || args=(--scout)
+    FM_TEST_CLAUDE_CONFIG_DIR=/ambient/account spawn "$id" "$personal_project" "${args[@]}" \
+      --harness claude --account "$entry" > "$TMP_ROOT/error" 2>&1 \
+      || fail "declared Omnigent $kind refused: $(cat "$TMP_ROOT/error")"
+    meta="$spawn_home/state/$id.meta"
+    generation=$(sed -n 's/^spawn_gen=//p' "$meta")
+    handoff="$spawn_home/state/.$id.omnigent-preflight.$generation.json"
+    expected_root=$entry
+    [ "$entry" != ordinary ] || expected_root=''
+    jq -e --arg root "$expected_root" '.selector == $root and .capabilities.claude_account_enforcement' "$handoff" >/dev/null \
+      || fail "declared $kind preflight handoff lost selected account $entry"
+    if CLAUDE_CONFIG_DIR=/different/account FM_OMNIGENT_PREFLIGHT="$handoff" \
+      FM_OMNIGENT_RECORD_GEN="$generation" FM_OMNIGENT_RECORD_META="$meta" \
+      "$OMNI" run --dry-run claude > "$TMP_ROOT/error" 2>&1; then
+      fail 'declared account handoff accepted a different launch selector'
+    fi
+    grep -q 'invalid preflight handoff' "$TMP_ROOT/error" || fail 'selector mismatch refused for the wrong reason'
+    execute_launch
+    wait_title
+    if [ "$entry" = ordinary ]; then
+      jq -e '(.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' "$OMNI_RESULT" >/dev/null \
+        || fail 'ordinary declared account retained an ambient selector'
+    else
+      jq -e '(.argv | index("--account")) as $at | $at != null and .argv[$at + 1] == "work" and
+        (.environment | has("CLAUDE_CONFIG_DIR") | not)' "$OMNI_RESULT" >/dev/null \
+        || fail 'declared account did not reach the native wrapper as --account work'
+    fi
+    grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$meta" || fail 'declared account launch did not record a session'
+  done
+done
+for invalid in undeclared missing signed-out; do
+  entry="$TMP_ROOT/$invalid-account"
+  case "$invalid" in
+    missing) printf '%s\n' "$entry" >> "$spawn_home/config/claude-accounts" ;;
+    signed-out)
+      mkdir -p "$entry"
+      printf '%s\n' "$entry" >> "$spawn_home/config/claude-accounts"
+      touch "$TMP_ROOT/claude-signed-out" ;;
+  esac
+  id="omni-declared-$invalid"
+  fm_test_spawn_brief "$spawn_home" "$id"
+  if spawn "$id" "$personal_project" --mode no-mistakes --yolo off --harness claude --account "$entry" > "$TMP_ROOT/error" 2>&1; then
+    fail "$invalid declared account accepted"
+  fi
+  [ ! -e "$spawn_home/state/$id.meta" ] || fail "$invalid account published metadata"
+  [ ! -s "$launch_log" ] || fail "$invalid account launched a pane"
+done
+rm "$TMP_ROOT/claude-signed-out" "$spawn_home/config/claude-accounts" "$TMP_ROOT/serve/config/config.yaml"
+pass 'declared Claude accounts bind ship and scout handoffs to the exact launch selector and refuse invalid entries'
 jq 'del(.omnigent)' "$OMNI_STATUS" > "$TMP_ROOT/legacy-status.json"
 cp "$OMNI_STATUS" "$TMP_ROOT/current-status.json"
 cp "$TMP_ROOT/legacy-status.json" "$OMNI_STATUS"

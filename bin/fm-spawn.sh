@@ -3838,6 +3838,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     "$(fm_meta_get "$RELAUNCH_META" account)" "$ACCOUNT_ARG" "$WORKER_ACCOUNT_MATE") || exit 1
 fi
 WORKER_ACCOUNT=$(fm_worker_account_select "$HARNESS" "$CONFIG" "$MODEL" "${PI_BIN:-$HARNESS}" "$RAW_COMMAND" "$WORKER_ACCOUNT_MATE" "$WORKER_ACCOUNT_REQUEST") || exit 1
+WORKER_ACCOUNT_DECLARED=${WORKER_ACCOUNT%%$'\t'*}
+WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT#*$'\t'}
+WORKER_ACCOUNT_PROVIDER=${WORKER_ACCOUNT_ROOT#*$'\t'}
+WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT_ROOT%%$'\t'*}
 if [ "$RELAUNCH" = 1 ] && [ "$CLAUDE_FLOOR_SET" = 0 ] &&
    [ "$HARNESS" = claude ] && [ "$RELAUNCH_PRIOR_HARNESS" = claude ] &&
    [ "${MODEL:-default}" = "$(fm_meta_get "$RELAUNCH_META" model)" ]; then
@@ -3858,6 +3862,14 @@ if [ "$HARNESS" = claude ] && [ "$KIND" != secondmate ] && [ -z "$WORKER_ACCOUNT
     CLAUDE_AUTO_SELECTED=1
   fi
 fi
+# Preflight and the pane must receive the same explicit account selector.
+if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
+  if [ -n "$WORKER_ACCOUNT_ROOT" ]; then
+    export CLAUDE_CONFIG_DIR=$WORKER_ACCOUNT_ROOT
+  else
+    unset CLAUDE_CONFIG_DIR
+  fi
+fi
 if [ "$HARNESS" = claude ] && [ "$SPAWN_OMNIGENT_MODE" = on ] &&
    ! { [ "$SPAWN_CONTROL_PARENT" = 1 ] && [ "${FM_CONTROL_OMNIGENT_CHECKED:-}" = 1 ] &&
        [ "${FM_CONTROL_OMNIGENT_ROOT:-}" = "${CLAUDE_AUTO_ROOT-${CLAUDE_CONFIG_DIR:-}}" ]; }; then
@@ -3869,10 +3881,6 @@ elif [ "$HARNESS" = claude ]; then
   # worker, but did not supply a generation-bound result to this spawn.
   SPAWN_OMNIGENT_PREFLIGHT=
 fi
-WORKER_ACCOUNT_DECLARED=${WORKER_ACCOUNT%%$'\t'*}
-WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT#*$'\t'}
-WORKER_ACCOUNT_PROVIDER=${WORKER_ACCOUNT_ROOT#*$'\t'}
-WORKER_ACCOUNT_ROOT=${WORKER_ACCOUNT_ROOT%%$'\t'*}
 # T3 starts the agent itself, at full access, with its provider instance's own
 # account and environment, so a launch setting only a Firstmate-built command
 # line can apply refuses here instead of being silently widened or dropped.
@@ -3900,14 +3908,6 @@ if [ "$BACKEND" = t3code ]; then
     exit 1
   fi
 fi
-if [ -n "$WORKER_ACCOUNT" ] && [ "$HARNESS" = claude ]; then
-  if [ -n "$WORKER_ACCOUNT_ROOT" ]; then
-    export CLAUDE_CONFIG_DIR=$WORKER_ACCOUNT_ROOT
-  else
-    unset CLAUDE_CONFIG_DIR
-  fi
-fi
-
 if [ "$CLAUDE_AUTO_SELECTED" = 1 ]; then
   if [ -n "$CLAUDE_AUTO_ROOT" ]; then
     export CLAUDE_CONFIG_DIR=$CLAUDE_AUTO_ROOT
