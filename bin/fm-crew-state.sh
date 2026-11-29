@@ -344,6 +344,21 @@ if [ -f "$PARK_RECORD" ]; then
   emit paused review-park "parked on review: PR $PARK_PR at ${PARK_HEAD:0:12} since $PARK_WHEN; agent stopped, relaunches on review activity"
 fi
 
+# A submitted wrapped launch cannot borrow the pane's seeded busy verdict.
+# Only new records enroll in fm-omnigent.sh's launch readiness contract.
+if [ "$(meta_value omnigent)" = on ] && [ -n "$(meta_value omnigent_launch_deadline)" ]; then
+  LAUNCH_RESULT=$("$SCRIPT_DIR/fm-omnigent.sh" launch-status "$META" 2>/dev/null) || \
+    emit unknown omnigent 'launch readiness unreadable'
+  LAUNCH_OUTCOME=$(printf '%s' "$LAUNCH_RESULT" | jq -r .outcome)
+  LAUNCH_REASON=$(printf '%s' "$LAUNCH_RESULT" | jq -r .reason)
+  case "$LAUNCH_OUTCOME" in
+    launch-pending) emit unknown omnigent "launch-pending: $LAUNCH_REASON" ;;
+    failed) emit failed omnigent "launch failed: $LAUNCH_REASON (session retained for recovery)" ;;
+    started) ;;
+    *) emit unknown omnigent 'launch readiness unreadable' ;;
+  esac
+fi
+
 # --- status log ------------------------------------------------------------
 
 # Map a status-log verb onto a canonical state for the fallback path. `paused` is

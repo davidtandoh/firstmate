@@ -43,6 +43,22 @@ The managed service's session list had 24 sessions and none titled `home · wrap
 
 ## Launch-title verification
 
+On 2026-11-29, with Bash `5.3.20(1)-release` and Python `3.14.7`, `bash tests/fm-omnigent.test.sh --launch` returned exit 0 with these readiness assertions:
+
+```text
+ok - fragmented early session identity survives a later binding failure
+ok - launch readiness requires this generation and both identity and brief consumption
+ok - unconfirmed launch fails within its budget without discarding its session
+```
+
+The isolated fixture emits the early identity, then fails binding, and confirms that only that generation retains the session.
+It also executes the public readiness and acknowledgement commands, rejects stale and late acknowledgements, and verifies the crew-state projection.
+The full suite tests the legacy `Web UI` carrier, rejected early server identity, and the delivered ship, scout, Claude record, and secondmate receipt commands.
+These are deterministic protocol fixtures, not a live agent's interpretation of the receipt instruction.
+The [launch readiness boundary](../omnigent.md#launch-readiness) is shared by the Claude, Codex, Kiro, and Antigravity wrappers before backend submission.
+It does not change the launch adapters for tmux, Herdr, zellij, Orca, cmux, Paseo, rex, tern, or hc; T3 Code continues to refuse wrapped launches.
+No new live wrapper or pane-backend validation was run for this change because the task excludes shared-service and live-agent lifecycle changes.
+
 The deterministic launch-title regression runs with `bash bin/fm-test-run.sh tests/fm-omnigent.test.sh`.
 Its isolated CLI and API fixtures verify role titles, Unicode, exact-session targeting, launch/GET/PATCH ordering, rejected identities, bounded failures, retry after a slow or failed first response, the unnamed-session status event and cleanup fallback, stderr bytes, foreground exec identity, signals, and native exit status.
 Remote launch and recovery propagation run with `bash bin/fm-test-run.sh tests/fm-remote-secondmate-trace-context.test.sh`.

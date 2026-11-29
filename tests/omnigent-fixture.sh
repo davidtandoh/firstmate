@@ -206,7 +206,7 @@ Capabilities:
   exit 0 ;;
 esac
 python3 - "$0" "$@" <<'PY'
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, shlex, subprocess, sys, time
 # A remote-server launch has no Kit client environment; find the service from
 # this double's own location instead.
 config_home = os.environ.get('OMNIGENT_CONFIG_HOME')
@@ -229,12 +229,13 @@ mode = os.environ.get('OMNI_RECORD_MODE', '')
 if mode != 'missing':
     # Like the real CLI, the record names the server this launch was given.
     server = args[args.index('--server') + 1].rstrip('/') if '--server' in args else 'http://127.0.0.1:6767'
-    record = ('Web UI: ' + server + '/c/' + 'a' * 32 + '\n').encode()
-    if mode == 'wrong-server':
+    label = 'Launch session' if mode.startswith('early-') else 'Web UI'
+    record = (label + ': ' + server + '/c/' + 'a' * 32 + '\n').encode()
+    if mode in ('wrong-server', 'early-wrong-server'):
         record = record.replace(b':6767', b':6768')
     if mode == 'malformed':
         record = record.replace(b'a' * 32, b'../other')
-    if mode == 'fragmented':
+    if mode in ('fragmented', 'early-failure'):
         record = b'\r\x1b[2K' + record
         for part in (record[:7], record[7:35], record[35:]):
             os.write(2, part)
@@ -243,13 +244,28 @@ if mode != 'missing':
         os.write(2, record)
 if os.environ.get('OMNI_STDOUT_RECORD'):
     print('Web UI: http://127.0.0.1:6767/c/' + 'b' * 32, flush=True)
-if mode in ('', 'fragmented') and not os.environ.get('OMNI_TITLE_MODE'):
+if os.environ.get('OMNI_ACK_LAUNCH'):
+    # Simulate consumption of the generated public prompt, including Claude's
+    # record-backed carrier. Execute the delivered command without rebuilding it.
+    flag = '--prompt-interactive' if '--prompt-interactive' in args else '--prompt'
+    prompt = args[args.index(flag) + 1]
+    if prompt.startswith(": Firstmate operational input waiting: read '"):
+        prompt = pathlib.Path(prompt.split("'", 2)[1]).read_text()
+    commands = [shlex.split(line) for line in prompt.splitlines() if line.startswith('bash ')]
+    commands = [command for command in commands if len(command) == 5 and command[2] == 'ack-launch']
+    if len(commands) != 1:
+        raise RuntimeError('launch brief must deliver exactly one receipt command')
+    subprocess.run(commands[0], check=True)
+if mode in ('', 'fragmented', 'early-failure') and not os.environ.get('OMNI_TITLE_MODE'):
     # The real CLI stays attached. Keep this short-lived double alive until
     # its launch metadata work finishes, so later cases cannot replace it.
     for _ in range(100):
         if (service / 'title.json').exists():
             break
         time.sleep(0.05)
+if mode == 'early-failure':
+    print('binding failed', file=sys.stderr)
+    sys.exit(1)
 PY
 if [ "${OMNI_HOLD:-}" = 1 ]; then
   trap 'exit 143' TERM

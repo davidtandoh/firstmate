@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
+# Wrapped submission prints launch-pending, not a verified start. The
+# fm-omnigent.sh launch-status/ack-launch contract owns readiness outcomes.
 # Ship and scout processes receive AGENT_KIT_TASK_WORKER=1 on every launch
 # and relaunch; secondmates do not. This marker is for Agent Kit advisory hooks.
 # Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
@@ -3536,6 +3538,14 @@ case "$ARG3" in
 esac
 
 SPAWN_GEN="s$(date +%s).${BASHPID:-$$}.$RANDOM"
+omnigent_launch_receipt_instruction() {
+  printf '\n# Launch receipt\n'
+  printf 'After mandatory isolation and setup checks, acknowledge this delivered brief before project work.\n'
+  printf 'Run this exact command; it is authorized to update only this launch receipt:\n\n'
+  printf 'bash %s ack-launch %s %s\n\n' "$(shell_quote "$SCRIPT_DIR/fm-omnigent.sh")" \
+    "$(shell_quote "$STATE/$ID.meta")" "$(shell_quote "$SPAWN_GEN")"
+  printf 'If it refuses, report the refusal through your task channel and stop before project work.\n\n'
+}
 SPAWN_OMNIGENT_PREFLIGHT=
 if [ "$SPAWN_OMNIGENT_MODE" = on ]; then
   [ "$RAW_LAUNCH" = 0 ] || { echo 'error: Omnigent requires a verified harness, not a raw launch command' >&2; exit 1; }
@@ -4726,6 +4736,7 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   {
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
+      { [ "$SPAWN_OMNIGENT_MODE" != on ] || omnigent_launch_receipt_instruction; } &&
       cat "$SOURCE_BRIEF" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
@@ -7722,7 +7733,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model claude_floor effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent omnigent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential omnigent_session omnigent_server omnigent_retired_gen omnigent_attach_pid omnigent_attach_start omnigent_unnamed omnigent_remote_server omnigent_remote_host", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model claude_floor effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent omnigent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential omnigent_session omnigent_server omnigent_retired_gen omnigent_attach_pid omnigent_attach_start omnigent_unnamed omnigent_remote_server omnigent_remote_host omnigent_launch_deadline omnigent_launch_ack omnigent_launch_error omnigent_launch_verified_at", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7734,7 +7745,10 @@ preserve_relaunch_meta() {
   echo "worktree=$WT"
   echo "project=$PROJ_ABS"
   echo "harness=$HARNESS"
-  [ "$SPAWN_OMNIGENT_MODE" != on ] || echo 'omnigent=on'
+  if [ "$SPAWN_OMNIGENT_MODE" = on ]; then
+    echo 'omnigent=on'
+    printf 'omnigent_launch_deadline=%s\n' "$(($(date +%s) + 360))"
+  fi
   [ -z "$SPAWN_OMNIGENT_SERVER" ] || printf 'omnigent_remote_server=%s\nomnigent_remote_host=%s\n' \
     "$SPAWN_OMNIGENT_SERVER" "$SPAWN_OMNIGENT_HOST"
   if [ "$RAW_LAUNCH" = 0 ]; then
@@ -7932,6 +7946,11 @@ fi
 spawn_home_summary_refresh_detached
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
 
+if [ "$SPAWN_OMNIGENT_MODE" = on ] && [ "$KIND" = secondmate ]; then
+  # A charter remains unchanged; the task-owned copy carries the receipt.
+  { omnigent_launch_receipt_instruction; cat "$BRIEF"; } > "$TASK_TMP/omnigent-launch-brief.md"
+  BRIEF="$TASK_TMP/omnigent-launch-brief.md"
+fi
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")
 sq_piext=$(shell_quote "$STATE/$ID.pi-ext.ts")
@@ -8773,4 +8792,6 @@ SPAWN_ACCOUNT=
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
-echo "spawned $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"
+SPAWN_OUTCOME=spawned
+[ "$SPAWN_OMNIGENT_MODE" != on ] || SPAWN_OUTCOME=launch-pending
+echo "$SPAWN_OUTCOME $ID harness=$HARNESS kind=$KIND$SPAWN_DELIVERY window=$META_WINDOW worktree=$WT$SPAWN_ACCOUNT"

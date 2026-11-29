@@ -40,6 +40,16 @@ Readiness and the capability check can use the remaining shared budget instead o
 Slow or failed stages report timing on stderr; `bin/fm-omnigent.sh`'s header owns the stage limits and timing-log interface.
 The increased status allowance mitigates transient timeouts; it does not establish why a status probe was slow or relax service identity checks.
 
+## Launch readiness
+
+`fm-spawn.sh` reports wrapped submission as `launch-pending`; [`fm-omnigent.sh`'s header](../bin/fm-omnigent.sh) owns the readiness result, acknowledgement command, deadline, and failure contract.
+Spawn includes an exact-generation receipt command in the delivered brief, including the record-backed Claude carrier and a private copy of a secondmate charter.
+The agent runs that command after mandatory setup checks and before project work.
+The acknowledgement proves brief consumption; the invocation observer independently verifies the session identity.
+`fm-crew-state.sh` consults readiness before pane activity, so an unconfirmed submission cannot borrow the spawn's seeded busy state.
+After a confirmed start, ordinary supervision continues to report current work and native-owner state.
+Readiness failure preserves the record, session identity, endpoint, and worktree lease for recovery.
+
 ## Session titles
 
 The top-level primary title is `firstmate`.
@@ -47,7 +57,7 @@ An ordinary worker title is `<home> · <task>`; a persistent secondmate primary 
 The home label is the launch home's final path component.
 `fm-spawn.sh` supplies the dispatched home and task explicitly, including when the backend daemon does not inherit the supervisor's environment.
 
-`fm-omnigent-title.py` relays this invocation's diagnostic stderr and considers only its first `Web UI` session record.
+`fm-omnigent-title.py` relays this invocation's diagnostic stderr and considers only its first `Launch session` or legacy `Web UI` session record.
 If that record is malformed or names another server, naming stops without a session API request.
 The native wrapper remains the foreground process and owns terminal attach, stdin, stdout, signals, and exit status.
 The observer never reads the terminal display or chooses a session from a shared list.
@@ -81,7 +91,7 @@ flowchart LR
 Takeaway: retirement proves the old worker stopped before archiving history or releasing its worktree lease.
 
 A spawn or relaunch passes its task record, spawn generation, home identity, and task id to the launcher.
-Before the session identity read, the launcher publishes this launch's own `Web UI` session as an unverified fallback in a generation-specific handoff.
+Before the session identity read, the launcher publishes this invocation's own session as an unverified fallback in a generation-specific handoff.
 After the identity check succeeds, the launcher replaces that handoff with a verified binding before waiting for the task record lock.
 For a bound remote launch, the handoff carries the recorded parent-server binding so retirement can validate the HTTPS session without an inherited environment.
 The launcher then records `omnigent_session` and `omnigent_server` in that task record under the record lock.
@@ -98,7 +108,7 @@ A relaunch drops the previous binding and unnamed fallback from the replacement 
 Cleanup and relaunch persist retirement intent, prove the old worker stopped, then attempt to archive its exact recorded session before closing the endpoint, releasing its worktree lease, or launching a replacement.
 Forced secondmate cleanup does the same for each local descendant before removing its record, and automatic local secondmate recovery captures the handoff before closing the old endpoint.
 Archive is a `PATCH` of `{"archived": true}` for the exact session identified by the binding or verified fallback.
-If the identity read never answered, the launcher keeps this launch's own `Web UI` session as `omnigent_unnamed` in the task record instead of a binding.
+If the identity read never answered, the launcher keeps this invocation's own session as `omnigent_unnamed` in the task record instead of a binding.
 Archive then reads that session and archives it only when the server reports the same session id, wrapper, and host, a creation time at or after the launch, and an offline runner.
 A session whose identity read refuted the launch is never kept, and an unnamed session is never used for supervision probes.
 The launch's own stderr record is the fallback source rather than a search of the server's session list, because an unnamed session has no Firstmate labels that could prove its home.

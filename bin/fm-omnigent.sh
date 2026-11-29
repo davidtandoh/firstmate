@@ -11,6 +11,17 @@
 #        fm-omnigent.sh probe [--fresh] <task-meta>
 #        fm-omnigent.sh approvals [--fresh] <task-meta>
 #        fm-omnigent.sh binding [<task-meta>]
+#        fm-omnigent.sh launch-status <task-meta>
+#        fm-omnigent.sh ack-launch <task-meta> <spawn-generation>
+# launch-status prints canonical JSON {outcome,reason,generation,session}.
+# New wrapped spawns have a 360-second readiness deadline. Submission is
+# launch-pending; started requires a verified session binding AND the agent's
+# exact-generation ack-launch from the delivered brief before that deadline.
+# An observer EOF/deadline without that acknowledgement, or readiness expiry,
+# reports failed (unconfirmed, never native-owner stop proof). Started is a
+# historical launch milestone, not current liveness. Legacy records without a
+# deadline are not enrolled. ack-launch is idempotent, takes the record lock,
+# and rejects late, retired or superseded generations. No lifecycle action runs.
 # mode: config/omnigent (auto|on, absent=auto) can force wrapping; otherwise
 # OMNIGENT=1 enables wrapping before inherited FM_OMNIGENT (on|off).
 # Invalid input refuses.
@@ -60,7 +71,7 @@
 # limited to 128 KiB of JSON. FM_TEST_OMNIGENT_NAMING_BUDGET (6-170, only with
 # FM_TEST_SEAM=1) shortens the budget for tests.
 # A spawn-bound naming failure appends one omnigent-unnamed: event to the task's
-# status log. When the identity GET never answered, the launch's own Web UI
+# status log. When the identity GET never answered, the launch's own stderr
 # session is kept as omnigent_unnamed=<session> <server> <wrapper> <launch
 # epoch> <host or -> in the task record, under the record lock and generation
 # check; archive then GETs that session and archives it only when it reports the
@@ -147,6 +158,72 @@ fail() {
   exit 1
 }
 title_fail() { printf 'error: Omnigent session title: %s\n' "$*" >&2; exit 1; }
+
+# The task record owns readiness alongside its existing generation and binding.
+# The observer and the agent update only their own generation under its lock.
+launch_event() { # <ack|failed> <meta> <generation> [reason]
+  local event=$1 meta=$2 gen=$3 reason=${4:-} dir lock tmp deadline now
+  [[ "$meta" == /*.meta && "$gen" =~ ^[A-Za-z0-9._-]+$ ]] || fail 'invalid launch receipt identity'
+  fm_dirname_to dir "$meta"
+  local -x FM_STATE_OVERRIDE="$dir"
+  (
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  # shellcheck source=bin/fm-backlog-transition-lib.sh
+  . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  lock=$(fm_meta_lock_path "$meta") || exit 1
+  fm_lock_acquire_wait_bounded "$lock" 10 || exit 1
+  tmp=$(mktemp "$dir/.launch-readiness.XXXXXX") || exit 1
+  trap 'rm -f -- "$tmp"; fm_lock_release "$lock"' EXIT
+  fm_backlog_meta_spawn_gen "$meta" "$dir" && [ "$FM_BACKLOG_META_SPAWN_GEN" = "$gen" ] \
+    && [ "$(fm_meta_get "$meta" omnigent_retired_gen)" != "$gen" ] || fail 'launch generation is superseded or retired'
+  deadline=$(fm_meta_get "$meta" omnigent_launch_deadline)
+  [ -n "$deadline" ] || { [ "$event" = failed ] && exit 0; fail 'launch has no readiness deadline'; }
+  [[ "$deadline" =~ ^[0-9]{1,10}$ ]] || fail 'invalid launch readiness deadline'
+  # A repeated receipt or a later EOF cannot undo an acknowledged brief.
+  [ "$(fm_meta_get "$meta" omnigent_launch_ack)" != "$gen" ] || exit 0
+  now=$(date +%s)
+  if [ "$event" = ack ]; then
+    [ "$now" -le "$deadline" ] && [ -z "$(fm_meta_get "$meta" omnigent_launch_error)" ] \
+      || fail 'launch readiness already failed or expired'
+    printf 'omnigent_launch_ack=%s\n' "$gen" > "$tmp"
+  else
+    case "$reason" in launch-ended-unconfirmed|identity-timeout|invalid-session-record) ;; *) fail 'invalid launch failure reason' ;; esac
+    printf 'omnigent_launch_error=%s\n' "$reason" > "$tmp"
+  fi
+  awk -F= '$1 != "omnigent_launch_ack" && $1 != "omnigent_launch_error"' "$meta" >> "$tmp"
+  fm_backlog_atomic_transition publish "$tmp" "$meta" 'launch readiness' "$dir"
+  )
+}
+
+launch_status() { # <meta>; no API request, stop action or persistent mutation
+  [ "$#" -eq 1 ] || fail 'launch-status requires one task record'
+  local meta=$1 gen dir deadline ack verified error retired now outcome=launch-pending reason=awaiting-identity-and-brief
+  local SESSION_ID='' SERVER='' BINDING_ERROR=''
+  fm_dirname_to dir "$meta"
+  # shellcheck source=bin/fm-backlog-transition-lib.sh
+  . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  fm_backlog_meta_spawn_gen "$meta" "$dir" || fail 'invalid launch task record'
+  gen=$FM_BACKLOG_META_SPAWN_GEN
+  deadline=$(fm_meta_get "$meta" omnigent_launch_deadline)
+  [[ "$gen" =~ ^[A-Za-z0-9._-]+$ && "$deadline" =~ ^[0-9]{1,10}$ ]] || fail 'launch has no valid readiness contract'
+  ack=$(fm_meta_get "$meta" omnigent_launch_ack)
+  verified=$(fm_meta_get "$meta" omnigent_launch_verified_at)
+  error=$(fm_meta_get "$meta" omnigent_launch_error)
+  retired=$(fm_meta_get "$meta" omnigent_retired_gen)
+  now=$(date +%s)
+  read_binding "$meta" || { outcome=failed; reason=invalid-binding; }
+  if [ -n "$error" ]; then outcome=failed; reason=$error;
+  elif [ "$ack" = "$gen" ] && [ -n "$SESSION_ID" ] && [ "$outcome" != failed ] &&
+       [[ "$verified" =~ ^[0-9]{1,10}$ ]] && [ "$verified" -le "$deadline" ]; then
+    outcome=started; reason='identity-and-brief-confirmed'
+  elif [ "$retired" = "$gen" ]; then outcome=failed; reason=retired;
+  elif [ "$now" -gt "$deadline" ]; then outcome=failed; reason='readiness-timeout';
+  fi
+  [ "$(fm_meta_get "$meta" spawn_gen)" = "$gen" ] || { outcome=failed; reason=generation-changed; SESSION_ID=''; }
+  jq -cnS --arg outcome "$outcome" --arg reason "$reason" --arg generation "$gen" --arg session "$SESSION_ID" \
+    '{outcome:$outcome,reason:$reason,generation:$generation,session:$session}'
+}
 
 session_request() { # <GET|PATCH|POST> [JSON body] [path suffix]; sets REQUEST_RESULT or REQUEST_ERROR
   local rc=0 limit=${REQUEST_LIMIT:-5}
@@ -377,9 +454,12 @@ record_session() { # <absolute task meta> <spawn generation>
       printf 'error: Omnigent session title: session %s: task record no longer names this launch; not recorded\n' "$SESSION_ID" >&2
       status=1
     elif ! {
+      if [ -n "$(fm_meta_get "$meta" omnigent_launch_deadline)" ]; then
+        printf 'omnigent_launch_verified_at=%s\n' "$(date +%s)"
+      fi &&
       printf 'omnigent_session=%s\nomnigent_server=%s\nomnigent_attach_pid=%s\nomnigent_attach_start=%s\n' \
         "$SESSION_ID" "${SERVER%/}" "${FM_OMNIGENT_ATTACH_PID:-}" "${FM_OMNIGENT_ATTACH_START:-}" &&
-      awk -F= '$1 != "omnigent_unnamed" && $1 != "omnigent_session" && $1 != "omnigent_server" && $1 != "omnigent_attach_pid" && $1 != "omnigent_attach_start"' "$meta"
+      awk -F= '$1 != "omnigent_unnamed" && $1 != "omnigent_session" && $1 != "omnigent_server" && $1 != "omnigent_attach_pid" && $1 != "omnigent_attach_start" && $1 != "omnigent_launch_verified_at"' "$meta"
     } > "$tmp" ||
       ! fm_backlog_atomic_transition publish "$tmp" "$meta" "task record" "$dir"; then
       rm -f "$tmp"
@@ -1245,6 +1325,9 @@ case "$OP" in
     ;;
 esac
 case "$OP" in
+  ack-launch) [ "$#" -eq 2 ] || fail 'ack-launch requires a task record and generation'; launch_event ack "$@"; exit ;;
+  _launch-failed) [ "$#" -eq 3 ] || fail 'invalid launch failure'; launch_event failed "$@"; exit ;;
+  launch-status) launch_status "$@"; exit ;;
   _title-session) title_session "$@"; exit ;;
   archive) archive_session "$@"; exit ;;
   retire) retire_session "$@"; exit ;;

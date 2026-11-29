@@ -4,7 +4,7 @@ from __future__ import annotations
 """Relay one wrapper's stderr and name only its fresh, exact-server session.
 
 Private process-substitution reader for fm-omnigent.sh, not a launch owner.
-Input remains byte-for-byte stderr. Only the first Web UI record is eligible;
+Input remains byte-for-byte stderr. Only the first launch identity is eligible;
 the shell owner verifies the session API and performs its bounded PATCH.
 After the 180-second record deadline, relay continues without further naming.
 The test-only wait override requires FM_TEST_SEAM=1.
@@ -39,13 +39,28 @@ def main() -> int:
             return 1
         wait = int(value)
     deadline = time.monotonic() + wait
-    record = re.compile(rb"Web UI: " + re.escape(args.server.rstrip("/").encode())
+    record = re.compile(rb"(?:Web UI|Launch session): " + re.escape(args.server.rstrip("/").encode())
                         + rb"/c/([a-f0-9]{32})")
     ansi = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
     pending = bytearray()
     discarded = False
     observing = True
     naming = None
+    failure = None
+
+    def fail_launch(reason: str) -> None:
+        meta = os.environ.get("FM_OMNIGENT_RECORD_META")
+        generation = os.environ.get("FM_OMNIGENT_RECORD_GEN")
+        if not meta or not generation:
+            return
+        try:
+            subprocess.run(
+                ["bash", args.launcher, "_launch-failed", meta, generation, reason],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            report("launch result failed: " + type(error).__name__)
 
     def name_session(session_id: str) -> None:
         # All requests and their deadlines remain with the shell launch owner.
@@ -70,6 +85,8 @@ def main() -> int:
                 report("timed out waiting for this launch's session record")
                 observing = False
                 pending.clear()
+                failure = threading.Thread(target=fail_launch, args=("identity-timeout",))
+                failure.start()
             timeout = max(0, deadline - time.monotonic()) if observing else None
             if not selector.select(timeout):
                 continue
@@ -77,6 +94,9 @@ def main() -> int:
             if not data:
                 if observing:
                     report("launch ended without a session record")
+                if failure is None:
+                    failure = threading.Thread(target=fail_launch, args=("launch-ended-unconfirmed",))
+                    failure.start()
                 break
             # os.write may write fewer bytes than requested even on a pipe.
             remaining = memoryview(data)
@@ -89,12 +109,14 @@ def main() -> int:
                     line = ansi.sub(b"", bytes(pending))
                     pending.clear()
                     was_discarded, discarded = discarded, False
-                    if was_discarded or not line.startswith(b"Web UI: "):
+                    if was_discarded or not line.startswith((b"Web UI: ", b"Launch session: ")):
                         continue
                     observing = False
                     match = record.fullmatch(line)
                     if match is None:
                         report("invalid or wrong-server launch session record")
+                        failure = threading.Thread(target=fail_launch, args=("invalid-session-record",))
+                        failure.start()
                     else:
                         naming = threading.Thread(
                             target=name_session, args=(match[1].decode("ascii"),)
@@ -109,6 +131,8 @@ def main() -> int:
                         pending.append(byte)
     if naming is not None:
         naming.join()
+    if failure is not None:
+        failure.join()
     return 0
 
 
