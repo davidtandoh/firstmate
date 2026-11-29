@@ -529,6 +529,27 @@ That warning rendered in the same shape as the trust dialog, with the selection 
 That gate is not a production blocker, because a normal environment has already accepted it and the treatment arm above ran against the real config and saw neither dialog.
 This change does not address that warning and does not claim to.
 
+### Claude account home trust
+
+Verified 2026-11-29 on Claude Code 2.1.332 on macOS.
+Refresh with `bash bin/fm-test-run.sh tests/fm-claude-home-trust-live-e2e.test.sh`.
+The token-free guard starts the real installed Claude in disposable repositories with synthetic account stores and submits no prompt.
+It contrasts an already-trusted launch directory with an added channel directory whose repository home has, or lacks, account-local trust.
+Both the ordinary `~/.claude.json` store and an explicit `CLAUDE_CONFIG_DIR/.claude.json` store produced these results:
+
+```text
+ok - 2.1.332 (Claude Code) ordinary home trust=false: additional-directory repository trust prompt
+ok - 2.1.332 (Claude Code) ordinary home trust=true: composer reached
+ok - 2.1.332 (Claude Code) directory home trust=false: additional-directory repository trust prompt
+ok - 2.1.332 (Claude Code) directory home trust=true: composer reached
+```
+
+The prompt named the added directory's repository root and offered `No, exit`; the accepted record was `projects[home].hasTrustDialogAccepted: true`.
+The guard compares the production read-only check with each real harness outcome and fails with the installed version if the vendor behavior changes.
+[`tests/fm-claude-home-trust.test.sh`](../../tests/fm-claude-home-trust.test.sh) covers malformed records, bounded reads, account inventory, command quoting, and bootstrap output; [`tests/fm-worker-account.test.sh`](../../tests/fm-worker-account.test.sh) covers the pre-launch refusal.
+The same check runs on the host that owns the home and the account stores, independent of the worker's runtime backend.
+The guard does not prove a remote host's installed Claude version; run it on that host after an upgrade.
+
 ### Secondmate homes
 
 Verified 2026-09-11 on Claude Code 2.1.269.

@@ -382,6 +382,14 @@ fm_test_spawn_home() {
   fi
 }
 
+# Fixture-only standing home consent. Never called with an operator store.
+fm_test_claude_home_trust() {
+  local home=$1 store=$2
+  [ ! -L "$store" ] || return 0
+  mkdir -p "$(dirname "$store")"
+  node -e 'const fs=require("fs"); const [s,h]=process.argv.slice(1); let j; try { j=fs.existsSync(s)?JSON.parse(fs.readFileSync(s,"utf8")):{}; } catch { process.exit(0); } if(!j || typeof j!=="object" || Array.isArray(j)) process.exit(0); j.projects??={}; if(typeof j.projects!=="object" || Array.isArray(j.projects) || j.projects[h]!==undefined) process.exit(0); j.projects[h]={hasTrustDialogAccepted:true}; fs.writeFileSync(s,JSON.stringify(j)+"\n");' "$store" "$home"
+}
+
 # fm_test_spawn_brief <home> <id> [captain-intent]
 fm_test_spawn_brief() {
   local home=$1 id=$2 intent=${3:-brief for $2}
@@ -433,6 +441,12 @@ fm_test_run_spawn() {
   # A test that needs the set case opts in through FM_TEST_CLAUDE_CONFIG_DIR.
   local spawn_home=$home/user-home
   mkdir -p "$spawn_home"
+  # Ordinary spawn-world fixtures represent an already-onboarded home.
+  # Negative home-trust cases explicitly opt out of this fixture consent.
+  if [ "${FM_TEST_UNTRUSTED_HOME:-0}" != 1 ]; then
+    fm_test_claude_home_trust "$home" "$spawn_home/.claude.json"
+    [ -z "${FM_TEST_CLAUDE_CONFIG_DIR:-}" ] || fm_test_claude_home_trust "$home" "$FM_TEST_CLAUDE_CONFIG_DIR/.claude.json"
+  fi
   FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$spawn_home" \
     CLAUDE_CONFIG_DIR="${FM_TEST_CLAUDE_CONFIG_DIR:-}" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \

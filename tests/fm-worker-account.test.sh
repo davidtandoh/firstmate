@@ -92,6 +92,10 @@ new_case() {
 signed_in_claude_root() {
   mkdir -p "$1"
   printf '{}\n' > "$1/.credentials.json"
+  case "$1" in
+    "$HOME_DIR/user-home/.claude") fm_test_claude_home_trust "$HOME_DIR" "$HOME_DIR/user-home/.claude.json" ;;
+    *) fm_test_claude_home_trust "$HOME_DIR" "$1/.claude.json" ;;
+  esac
 }
 
 # spawn_ship <id> [fm-spawn args...]: a ship spawn from HOME_DIR whose invoking
@@ -162,7 +166,7 @@ test_claude_pin_selects_the_root_and_sheds_ambient_credentials() {
     || fail "the sign-in check should ask about the pinned root only: $(cat "$CASE/claude-checks")"
   assert_contains "$(cat "$CASE/work/.claude.json" 2>/dev/null)" "$WT" \
     "workspace trust should be registered in the pinned root's store"
-  assert_absent "$CASE/ambient-claude/.claude.json" "the ambient Claude store must not receive the trust entry"
+  assert_no_grep "$WT" "$CASE/ambient-claude/.claude.json" "the ambient Claude store must not receive worktree trust"
   run_pane
   assert_grep "CLAUDE_CONFIG_DIR=$CASE/work" "$CASE/claude-worker" "the worker should run under the pinned root"
   assert_grep "ANTHROPIC_API_KEY=unset" "$CASE/claude-worker" "an ambient API key must not outrank the pin"
@@ -199,7 +203,7 @@ test_claude_ordinary_pin_unsets_the_config_root() {
     || fail "the ordinary check must run with CLAUDE_CONFIG_DIR unset: $(cat "$CASE/claude-checks")"
   assert_contains "$(cat "$HOME_DIR/user-home/.claude.json" 2>/dev/null)" "$WT" \
     "ordinary trust should land in the default ~/.claude.json store"
-  assert_absent "$CASE/ambient-claude/.claude.json" "the ambient Claude store must not receive the trust entry"
+  assert_no_grep "$WT" "$CASE/ambient-claude/.claude.json" "the ambient Claude store must not receive worktree trust"
   run_pane
   assert_grep "CLAUDE_CONFIG_DIR=unset" "$CASE/claude-worker" \
     "the ordinary account must drop an ambient CLAUDE_CONFIG_DIR"
@@ -352,6 +356,7 @@ test_raw_claude_account_override_is_kept_without_a_pin() {
   local out rc id=acct-raw-unpinned
   new_case raw-unpinned claude
   mkdir -p "$CASE/other"
+  fm_test_claude_home_trust "$HOME_DIR" "$CASE/other/.claude.json"
   out=$(spawn_ship "$id" --harness "CLAUDE_CONFIG_DIR=$CASE/other ANTHROPIC_API_KEY=override-key claude --print raw"); rc=$?
   expect_code 0 "$rc" "an unpinned home should accept a raw Claude account override: $out"
   assert_not_contains "$out" "account=" "an unpinned raw spawn must not report an account"
@@ -538,6 +543,31 @@ test_automatic_native_accounts() {
   pass 'native automatic routing enforces personal and GuideX accounts in the actual child'
 }
 
+test_untrusted_home_refuses_before_launch() {
+  local out rc id=acct-home-untrusted
+  new_case home-untrusted claude
+  signed_in_claude_root "$CASE/work"
+  printf '%s\n' "$CASE/work" > "$HOME_DIR/config/claude-account"
+  rm "$CASE/work/.claude.json"
+  out=$(FM_TEST_UNTRUSTED_HOME=1 spawn_ship "$id"); rc=$?
+  expect_code 1 "$rc" "an account without home trust must refuse: $out"
+  assert_refused_before_launch "$id" "$out" "CLAUDE_HOME_TRUST: untrusted"
+  assert_contains "$out" "CLAUDE_CONFIG_DIR=" "the refusal names the selected account command"
+  assert_absent "$CASE/work/.claude.json" "the refusal must not seed account trust"
+  pass "an untrusted home refuses before a worker or task record exists"
+
+  new_case home-untrusted-pi pi
+  out=$(FM_TEST_UNTRUSTED_HOME=1 spawn_ship acct-home-pi --model gpt-5.5); rc=$?
+  expect_code 0 "$rc" "home trust must not block a Pi worker: $out"
+  assert_not_contains "$out" CLAUDE_HOME_TRUST 'other harnesses do not inspect Claude trust'
+  pass 'an untrusted Claude home does not block other harnesses'
+}
+
+if [ "${1:-}" = --home-trust ]; then
+  test_untrusted_home_refuses_before_launch
+  exit 0
+fi
+
 if [ "${1:-}" = --claude-accounts ]; then
   test_unconfigured_automatic_routing_is_inert
   test_automatic_native_accounts
@@ -547,6 +577,7 @@ if [ "${1:-}" = --claude-accounts ]; then
   exit 0
 fi
 
+test_untrusted_home_refuses_before_launch
 test_unconfigured_automatic_routing_is_inert
 test_automatic_native_accounts
 test_remote_secondmate_refuses_account() {
@@ -607,7 +638,7 @@ test_account_list_launches_the_named_entry() {
     || fail "the sign-in check should ask about the chosen account only: $(cat "$CASE/claude-checks")"
   assert_contains "$(cat "$CASE/second/.claude.json" 2>/dev/null)" "$WT" \
     "workspace trust should be registered in the chosen account's store"
-  assert_absent "$CASE/first/.claude.json" "the other declared account must not be touched"
+  assert_no_grep "$WT" "$CASE/first/.claude.json" "the other declared account must not receive worktree trust"
   run_pane
   assert_grep "CLAUDE_CONFIG_DIR=$CASE/second" "$CASE/claude-worker" "the worker should run under the chosen account"
   assert_grep "ANTHROPIC_API_KEY=unset" "$CASE/claude-worker" "an ambient API key must not outrank the chosen account"

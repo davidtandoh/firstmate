@@ -1359,6 +1359,10 @@ else
 fi
 printf 'platform=%s\n' "$PLATFORM"
 
+# Advisory for Claude accounts on this host; other harnesses remain usable.
+# The Claude spawn gate enforces the selected account before launching.
+FM_HOME="${FM_HOME:-$FM_ROOT}" "$SCRIPT_DIR/fm-claude-home-trust.sh" --problems-only || true
+
 LAUNCH_AGENT_SHELL=
 if [ "$PLATFORM" = darwin ]; then
   LAUNCH_AGENT_SHELL=$(resolve_launch_agent_shell)
