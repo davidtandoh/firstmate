@@ -1516,7 +1516,7 @@ SH
 # A Claude secondmate in a home that declares config/claude-accounts, with
 # Omnigent on, relaunches on its own per-secondmate pin: `ordinary` and a
 # declared directory both launch through the daemon's verified account
-# enforcement. No pin, a missing or signed-out root, a daemon without the
+# enforcement. No pin, an invalid, missing or signed-out root, a daemon without the
 # enforcement capability, and a home-wide config/claude-account all refuse
 # while the running mate is still alive.
 test_omnigent_secondmate_account_pin_relaunch() {
@@ -1584,8 +1584,9 @@ test_omnigent_secondmate_account_pin_relaunch() {
   rm -f "$dir/home/state/.omnigent-capabilities-claude.json"
   OMNI_HELP='  --env KEY=VALUE' refuse_before_stop 'unenforced' 'lacks verified exact Claude account enforcement'
   rm -f "$dir/home/state/.omnigent-capabilities-claude.json"
-  for case_name in missing signed-out; do
+  for case_name in invalid missing signed-out; do
     case "$case_name" in
+      invalid) printf 'relative/claude\n' > "$pin"; needle="must hold 'ordinary' or one absolute path" ;;
       missing) printf '%s\n' "$dir/absent" > "$pin"; needle="must name a readable, searchable existing directory" ;;
       signed-out) printf '%s\n' "$dir/signed-out" > "$pin"; needle="pins Claude workers to $dir/signed-out, which is not signed in" ;;
     esac
