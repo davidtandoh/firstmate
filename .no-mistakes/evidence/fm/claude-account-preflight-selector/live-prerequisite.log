@@ -1,0 +1,7 @@
+Command: bin/fm-omnigent.sh run --dry-run claude (disposable FM_HOME)
+{
+  "executable": "/Users/davidtandoh/.agents/state/observation/serve/generations/1e581eaa1807ebefac08fd58bbe5177f/runtime/bin/omnigent",
+  "harness": "claude",
+  "server_url": "http://127.0.0.1:52131",
+  "state_file": "/Users/davidtandoh/.agents/state/observation/serve/serve.json"
+}

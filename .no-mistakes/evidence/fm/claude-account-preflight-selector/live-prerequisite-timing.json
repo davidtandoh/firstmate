@@ -1,0 +1,1 @@
+{"command": ["bin/fm-omnigent.sh", "run", "--dry-run", "claude"], "duration_ms": 2695, "exit": 0, "gate_skip": false}
