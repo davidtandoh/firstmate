@@ -344,6 +344,63 @@ grep -qx 'omnigent=on' "$PARENT/state/ios.meta" || fail 'parent did not record w
 grep -qx 'omnigent=on' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote replacement remained native'
 pass 'wrapped parent relaunch upgrades a native remote secondmate without a policy file'
 
+# A Claude second mate whose own home declares config/claude-accounts launches
+# on its per-secondmate pin in that home. The host-local relaunch and fresh
+# launch both resolve the pin there; `ordinary` reaches the daemon with no
+# account selector, and no pin refuses while the running mate is untouched.
+CLAUDE_BIN="$TMP_ROOT/claude-bin"
+mkdir -p "$CLAUDE_BIN"
+cat > "$CLAUDE_BIN/claude" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = auth ] && [ "${2:-}" = status ] || exit 0
+[ -z "${CLAUDE_CONFIG_DIR:-}" ]
+SH
+chmod +x "$CLAUDE_BIN/claude"
+mkdir -p "$TMP_ROOT/remote-claude-work"
+remote_claude_launch() {
+  remote_staged_launch > "$TMP_ROOT/remote-launch.sh" || fail "$1 delivered no launch"
+  rm -f "$TMP_ROOT/remote-serve/result.json"
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$CLAUDE_BIN:$REMOTE_ROOT/bin:$PATH" /bin/sh "$TMP_ROOT/remote-launch.sh" \
+    || fail "$1 pane launch failed"
+}
+printf 'ordinary\n%s\n' "$TMP_ROOT/remote-claude-work" > "$REMOTE_HOME/config/claude-accounts"
+remote_mate_pin="$REMOTE_HOME/config/secondmate-accounts/ios/claude-account"
+jq '.typed={} | .working={}' "$HERDR_STATE" > "$HERDR_STATE.tmp"
+mv "$HERDR_STATE.tmp" "$HERDR_STATE"
+: > "$HERDR_LOG"
+cp "$REMOTE_HOME/state/parent-route/ios.meta" "$TMP_ROOT/remote-meta-before"
+if PATH="$CLAUDE_BIN:$PATH" remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh relaunch ios claude - - \
+  > "$TMP_ROOT/omni-output" 2>&1; then
+  fail 'remote Claude relaunch without its own pin was accepted'
+fi
+grep -qF 'secondmate ios needs its own pin in config/secondmate-accounts/ios/claude-account' "$TMP_ROOT/omni-output" \
+  || fail "unpinned remote refusal omitted its reason: $(cat "$TMP_ROOT/omni-output")"
+if remote_staged_launch >/dev/null; then fail 'unpinned remote refusal delivered a launch'; fi
+cmp -s "$TMP_ROOT/remote-meta-before" "$REMOTE_HOME/state/parent-route/ios.meta" \
+  || fail 'unpinned remote refusal changed the running mate record'
+mkdir -p "${remote_mate_pin%/*}"
+printf 'ordinary\n' > "$remote_mate_pin"
+PATH="$CLAUDE_BIN:$PATH" remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh relaunch ios claude - - \
+  > "$TMP_ROOT/omni-output" 2>&1 || fail "ordinary-pinned remote Claude relaunch failed: $(cat "$TMP_ROOT/omni-output")"
+remote_claude_launch 'ordinary-pinned remote Claude relaunch'
+jq -e '.argv[0] == "claude" and (.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' \
+  "$TMP_ROOT/remote-serve/result.json" >/dev/null || fail 'ordinary remote relaunch carried an account selector'
+grep -qx 'account=ordinary' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote relaunch did not record its ordinary pin'
+# Recovery of a dead mate: its pane and its Omnigent session are both gone.
+reset_remote_herdr_fixture "$HERDR_STATE"
+: > "$HERDR_LOG"
+OMNI_SESSION_STATE=missing FM_OMNIGENT=on PATH="$CLAUDE_BIN:$PATH" remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --harness claude \
+  > "$TMP_ROOT/omni-output" 2>&1 || fail "ordinary-pinned remote Claude launch failed: $(cat "$TMP_ROOT/omni-output")"
+remote_claude_launch 'ordinary-pinned remote Claude launch'
+jq -e '.argv[0] == "claude" and (.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' \
+  "$TMP_ROOT/remote-serve/result.json" >/dev/null || fail 'ordinary remote launch carried an account selector'
+grep -qx 'account=ordinary' "$REMOTE_HOME/state/parent-route/ios.meta" || fail 'remote launch did not record its ordinary pin'
+# Later cases launch Codex on a fresh endpoint with no account files.
+reset_remote_herdr_fixture "$HERDR_STATE"
+rm -r "$REMOTE_HOME/config/secondmate-accounts" "$REMOTE_HOME/config/claude-accounts"
+pass 'a remote Claude second mate under Omnigent relaunches and launches on its home ordinary pin and refuses without one'
+
+
 reset_remote_herdr_fixture "$HERDR_STATE"
 : > "$HERDR_LOG"
 FM_OMNIGENT=on remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate > "$TMP_ROOT/omni-output" 2>&1 \

@@ -685,8 +685,15 @@ resolve_relaunch_profile() {
       '') ;;
       *) die 'invalid recorded Omnigent launch mode' ;;
     esac
-    if [ "$account_mode" = on ] && [ -n "$account_selection" ]; then
+    # The same refusal the launch owner makes, raised while nothing has
+    # stopped. A per-secondmate pin or declared --account entry is instead
+    # enforced by the daemon, which the account check below verifies.
+    if [ "$account_mode" = on ] && { [ -e "$account_config/claude-account" ] || [ -L "$account_config/claude-account" ]; }; then
       die 'Omnigent cannot enforce config/claude-account credential removal across its daemon boundary; existing worker was not stopped'
+    fi
+    if [ -n "$account_selection" ]; then
+      account_root=${account_selection#*$'\t'}
+      account_root=${account_root%%$'\t'*}
     fi
     account_guidex=
     if [ "$KIND" != secondmate ] && [ -z "$account_selection" ] && [ -z "${CLAUDE_CONFIG_DIR:-}" ]; then

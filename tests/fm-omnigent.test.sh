@@ -1186,8 +1186,63 @@ for invalid in undeclared missing signed-out; do
   [ ! -e "$spawn_home/state/$id.meta" ] || fail "$invalid account published metadata"
   [ ! -s "$launch_log" ] || fail "$invalid account launched a pane"
 done
-rm "$TMP_ROOT/claude-signed-out" "$spawn_home/config/claude-accounts" "$TMP_ROOT/serve/config/config.yaml"
+rm "$TMP_ROOT/claude-signed-out"
 pass 'declared Claude accounts bind ship and scout handoffs to the exact launch selector and refuse invalid entries'
+
+# A Claude secondmate in that home launches on its own per-secondmate pin,
+# which is also the fresh launch automatic recovery performs. `ordinary`
+# needs no selector; a pinned folder reaches the daemon as its configured
+# account. No pin, and a folder pin on a daemon without exact account
+# enforcement, refuse before any record exists.
+printf 'ordinary\n%s\n' "$spawn_home/user-home/.claude_b" > "$spawn_home/config/claude-accounts"
+for pin in none ordinary declared unenforced; do
+  id="omni-sm-$pin"
+  sm="$TMP_ROOT/secondmate-$pin"
+  mkdir -p "$sm/bin" "$sm/data"
+  printf '# Firstmate\n' > "$sm/AGENTS.md"
+  printf '%s\n' "$id" > "$sm/.fm-secondmate-home"
+  printf 'Test charter\n' > "$sm/data/charter.md"
+  printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.gitignore"
+  git -C "$sm" init -q -b main
+  mate_pin="$spawn_home/config/secondmate-accounts/$id/claude-account"
+  mkdir -p "${mate_pin%/*}"
+  case "$pin" in
+    none) rmdir "${mate_pin%/*}" ;;
+    ordinary) printf 'ordinary\n' > "$mate_pin" ;;
+    *) printf '%s\n' "$spawn_home/user-home/.claude_b" > "$mate_pin" ;;
+  esac
+  rm -f "$spawn_home/state/.omnigent-capabilities-claude.json"
+  help=$'  --env KEY=VALUE\nCapabilities:\n  claude-account-enforcement --env CLAUDE_CONFIG_DIR=<dir> selects the'
+  [ "$pin" != unenforced ] || help='  --env KEY=VALUE'
+  if [ "$pin" = none ] || [ "$pin" = unenforced ]; then
+    if OMNI_HELP=$help FM_OMNIGENT=on spawn "$id" "$sm" --secondmate --harness claude > "$TMP_ROOT/error" 2>&1; then
+      fail "$pin secondmate account accepted"
+    fi
+    needle="secondmate $id needs its own pin in config/secondmate-accounts/$id/claude-account"
+    [ "$pin" = none ] || needle='lacks verified exact Claude account enforcement'
+    grep -qF "$needle" "$TMP_ROOT/error" || fail "$pin secondmate refusal omitted its reason: $(cat "$TMP_ROOT/error")"
+    [ ! -e "$spawn_home/state/$id.meta" ] || fail "$pin secondmate refusal published metadata"
+    [ ! -s "$launch_log" ] || fail "$pin secondmate refusal launched a pane"
+    continue
+  fi
+  OMNI_HELP=$help FM_OMNIGENT=on spawn "$id" "$sm" --secondmate --harness claude > "$TMP_ROOT/error" 2>&1 \
+    || fail "$pin Omnigent secondmate refused: $(cat "$TMP_ROOT/error")"
+  grep -qx "account=$(cat "$mate_pin")" "$spawn_home/state/$id.meta" || fail "$pin secondmate record lost its pin"
+  OMNI_HELP=$help execute_launch
+  wait_title
+  if [ "$pin" = ordinary ]; then
+    jq -e '(.argv | index("--account") | not) and (.environment | has("CLAUDE_CONFIG_DIR") | not)' "$OMNI_RESULT" >/dev/null \
+      || fail 'ordinary secondmate pin retained an account selector'
+  else
+    jq -e '(.argv | index("--account")) as $at | $at != null and .argv[$at + 1] == "work" and
+      (.environment | has("CLAUDE_CONFIG_DIR") | not)' "$OMNI_RESULT" >/dev/null \
+      || fail 'declared secondmate pin did not reach the native wrapper as --account work'
+  fi
+done
+rm -f "$spawn_home/state/.omnigent-capabilities-claude.json"
+rm -r "$spawn_home/config/secondmate-accounts"
+rm "$spawn_home/config/claude-accounts" "$TMP_ROOT/serve/config/config.yaml"
+pass 'a Claude secondmate under Omnigent launches on its own ordinary or enforced pin and refuses a missing pin or unenforced folder'
 jq 'del(.omnigent)' "$OMNI_STATUS" > "$TMP_ROOT/legacy-status.json"
 cp "$OMNI_STATUS" "$TMP_ROOT/current-status.json"
 cp "$TMP_ROOT/legacy-status.json" "$OMNI_STATUS"
