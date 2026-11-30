@@ -118,6 +118,12 @@ session = {'id': session_id, 'labels': {'omnigent.wrapper': labels[harness]},
            'runner_online': True, 'archived': False}
 if os.environ.get('OMNI_SESSION_HOST'):
     session['host_id'] = os.environ['OMNI_SESSION_HOST']
+if os.environ.get('OMNI_SESSION_HOST_AFTER') and method == 'GET':
+    marker = service / 'host-read-count'
+    reads = int(marker.read_text()) if marker.exists() else 0
+    marker.write_text(str(reads + 1))
+    if reads:
+        session['host_id'] = os.environ['OMNI_SESSION_HOST_AFTER']
 # Session reads for supervision: OMNI_SESSION_STATE selects the record shape;
 # --output and --write-out keep the body and HTTP status separate like curl.
 session['pending_elicitations'] = json.loads(os.environ.get('OMNI_PENDING', '[]'))

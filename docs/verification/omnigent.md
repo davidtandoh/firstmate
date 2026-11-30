@@ -43,6 +43,20 @@ The managed service's session list had 24 sessions and none titled `home · wrap
 
 ## Launch-title verification
 
+On 2026-11-30, with Bash `5.3.20(1)-release` and Python `3.14.7`, these focused executable fixture checks returned exit 0:
+
+| Command | Final assertion |
+| --- | --- |
+| `bash tests/fm-omnigent.test.sh --receipt-lock` | `ok - receipt lock wait respects the launch readiness budget` |
+| `bash tests/fm-omnigent.test.sh --early-host` | `ok - early remote identity survives absent host binding and rejects foreign or stale ownership` |
+| `bash tests/fm-remote-secondmate-trace-context.test.sh --readiness` | `ok - remote wrapped submission, receipt, expiry and generation checks share the host readiness contract` |
+
+The receipt test holds the real metadata lock for twelve seconds.
+The early-host test covers absent host binding, eventual expected-host verification, a concrete foreign host, retirement, and supersession.
+The remote test drives the real parent spawn, SSH entrypoint, host-local spawn, and readiness query through the isolated transport and service fixtures.
+It checks pending submission, a delivered receipt, startup expiry, generation rejection, and replacement metadata refresh.
+These results do not claim a live remote machine or a real model's interpretation of the receipt instruction.
+
 On 2026-11-29, with Bash `5.3.20(1)-release` and Python `3.14.7`, `bash tests/fm-omnigent.test.sh --launch` returned exit 0 with these readiness assertions:
 
 ```text

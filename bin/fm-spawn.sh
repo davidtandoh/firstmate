@@ -1678,6 +1678,15 @@ spawn_remote_secondmate() {
   # reports it here so the parent does not deny the agent's actual identity.
   remote_recorded_traceparent=$(printf '%s\n' "$out" | sed -n 's/^traceparent=//p' | tail -1)
   fm_trace_context_valid "$remote_recorded_traceparent" || remote_recorded_traceparent=
+  local remote_readiness remote_outcome=spawned
+  if ! remote_readiness=$(printf '%s\n' "$out" | "$SCRIPT_DIR/fm-omnigent.sh" launch-fields); then
+    fm_lock_release "$remote_lock" || true
+    fm_lock_release "$registry_lock" || true
+    fm_lock_release "$SPAWN_TASK_LOCK" || true
+    echo 'error: remote launch returned invalid readiness metadata; preserving its route' >&2
+    return 1
+  fi
+  if printf '%s\n' "$out" | grep -qx 'omnigent=on'; then remote_outcome=launch-pending; fi
   tmp="$meta.tmp.$$"
   {
     echo "window=remote:$id"
@@ -1706,6 +1715,7 @@ spawn_remote_secondmate() {
     echo "remote_target=$remote_target"
     [ -z "$remote_recorded_traceparent" ] || echo "traceparent=$remote_recorded_traceparent"
     if printf '%s\n' "$out" | grep -qx 'omnigent=on'; then echo 'omnigent=on'; fi
+    [ -z "$remote_readiness" ] || printf '%s\n' "$remote_readiness"
   } >"$tmp"
   if ! fm_backlog_atomic_transition publish "$tmp" "$meta" "task record" "$STATE"; then
     if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
@@ -1731,7 +1741,7 @@ spawn_remote_secondmate() {
     return 1
   fi
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$id" secondmate "" "$harness" "${model#-}" || true
-  echo "spawned $id harness=$harness kind=secondmate mode=secondmate yolo=off window=remote:$id worktree=$home remote=$host backend=$remote_backend"
+  echo "$remote_outcome $id harness=$harness kind=secondmate mode=secondmate yolo=off window=remote:$id worktree=$home remote=$host backend=$remote_backend"
   return 0
 }
 

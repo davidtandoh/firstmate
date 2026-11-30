@@ -47,6 +47,9 @@ Spawn includes an exact-generation receipt command in the delivered brief, inclu
 The agent runs that command after mandatory setup checks and before project work.
 The acknowledgement proves brief consumption; the invocation observer independently verifies the session identity.
 `fm-crew-state.sh` consults readiness before pane activity, so an unconfirmed submission cannot borrow the spawn's seeded busy state.
+Remote routes carry the host's readiness generation and fields; crew-state asks that host for the same readiness result and rejects a changed generation.
+The remote host owns the readiness clock, and an unreadable remote result remains unknown.
+Relaunch refreshes the parent's route fields from the replacement and drops the previous launch's acknowledgement and failure.
 After a confirmed start, ordinary supervision continues to report current work and native-owner state.
 Readiness failure preserves the record, session identity, endpoint, and worktree lease for recovery.
 
@@ -59,6 +62,8 @@ The home label is the launch home's final path component.
 
 `fm-omnigent-title.py` relays this invocation's diagnostic stderr and considers only its first `Launch session` or legacy `Web UI` session record.
 If that record is malformed or names another server, naming stops without a session API request.
+An early record can precede host binding, so an absent expected host keeps an unverified fallback while the bounded identity check waits.
+A concrete foreign host still refutes the launch identity.
 The native wrapper remains the foreground process and owns terminal attach, stdin, stdout, signals, and exit status.
 The observer never reads the terminal display or chooses a session from a shared list.
 `fm-omnigent.sh` reads the exact session through the supported API, verifies its ID, wrapper label, and creation time against this launch, then sends `PATCH /v1/sessions/<id>` with the requested title.

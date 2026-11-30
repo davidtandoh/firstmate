@@ -347,8 +347,18 @@ fi
 # A submitted wrapped launch cannot borrow the pane's seeded busy verdict.
 # Only new records enroll in fm-omnigent.sh's launch readiness contract.
 if [ "$(meta_value omnigent)" = on ] && [ -n "$(meta_value omnigent_launch_deadline)" ]; then
-  LAUNCH_RESULT=$("$SCRIPT_DIR/fm-omnigent.sh" launch-status "$META" 2>/dev/null) || \
-    emit unknown omnigent 'launch readiness unreadable'
+  if [ -n "$REMOTE_HOST" ]; then
+    LAUNCH_RESULT=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
+      fm-remote-secondmate-control.sh readiness "$ID" "$(meta_value spawn_gen)" < /dev/null 2>/dev/null) || \
+      emit unknown omnigent 'remote launch readiness unreadable (not proof of death)'
+  else
+    LAUNCH_RESULT=$("$SCRIPT_DIR/fm-omnigent.sh" launch-status "$META" 2>/dev/null) || \
+      emit unknown omnigent 'launch readiness unreadable'
+  fi
+  printf '%s' "$LAUNCH_RESULT" | jq -se --arg gen "$(meta_value spawn_gen)" \
+    'length == 1 and (.[0] | .generation == $gen and (.reason | type == "string") and
+      (.outcome == "launch-pending" or .outcome == "started" or .outcome == "failed"))' >/dev/null 2>&1 \
+    || emit unknown omnigent 'launch readiness unreadable'
   LAUNCH_OUTCOME=$(printf '%s' "$LAUNCH_RESULT" | jq -r .outcome)
   LAUNCH_REASON=$(printf '%s' "$LAUNCH_RESULT" | jq -r .reason)
   case "$LAUNCH_OUTCOME" in

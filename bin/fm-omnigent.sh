@@ -13,6 +13,10 @@
 #        fm-omnigent.sh binding [<task-meta>]
 #        fm-omnigent.sh launch-status <task-meta>
 #        fm-omnigent.sh ack-launch <task-meta> <spawn-generation>
+#        fm-omnigent.sh launch-fields  # route or metadata on stdin
+# launch-fields projects the generation and omnigent_launch_* readiness fields
+# in canonical order for remote route transport. A legacy record without a
+# deadline projects no fields. Malformed or duplicate readiness fields refuse.
 # launch-status prints canonical JSON {outcome,reason,generation,session}.
 # New wrapped spawns have a 360-second readiness deadline. Submission is
 # launch-pending; started requires a verified session binding AND the agent's
@@ -22,6 +26,8 @@
 # historical launch milestone, not current liveness. Legacy records without a
 # deadline are not enrolled. ack-launch is idempotent, takes the record lock,
 # and rejects late, retired or superseded generations. No lifecycle action runs.
+# Its lock wait uses the remaining readiness budget, capped at 360 seconds;
+# it rechecks generation, retirement and expiry after acquiring the lock.
 # mode: config/omnigent (auto|on, absent=auto) can force wrapping; otherwise
 # OMNIGENT=1 enables wrapping before inherited FM_OMNIGENT (on|off).
 # Invalid input refuses.
@@ -66,7 +72,10 @@
 # GET retries until a third of it has passed and the PATCH until it ends, each
 # attempt allowed up to 15 seconds (16-second process bound) with 1, 2, 4, then
 # 8-second backoff; the record lock wait (at most 150 seconds) leaves a sixth
-# of the budget for the PATCH. Other HTTP requests allow 5 seconds within a
+# of the budget for the PATCH. An absent expected host after early creation is
+# incomplete identity: retry with the same backoff until five sixths of the
+# original budget, retaining an unverified fallback on expiry. A concrete
+# wrong host refutes it. Other HTTP requests allow 5 seconds within a
 # 6-second process bound and are not retried. Naming and archive responses are
 # limited to 128 KiB of JSON. FM_TEST_OMNIGENT_NAMING_BUDGET (6-170, only with
 # FM_TEST_SEAM=1) shortens the budget for tests.
@@ -159,10 +168,54 @@ fail() {
 }
 title_fail() { printf 'error: Omnigent session title: %s\n' "$*" >&2; exit 1; }
 
+launch_fields() {
+  python3 -c '
+import re
+import sys
+
+keys = ("spawn_gen", "omnigent_launch_deadline", "omnigent_launch_ack",
+        "omnigent_launch_error", "omnigent_launch_verified_at")
+try:
+    raw = sys.stdin.buffer.read(131073)
+    if len(raw) > 131072 or b"\x00" in raw:
+        raise ValueError("invalid launch field bytes")
+    fields = {}
+    for line in raw.decode("utf-8").split("\n"):
+        key, separator, value = line.partition("=")
+        if key.startswith("omnigent_launch_") and key not in keys:
+            raise ValueError("unknown launch field")
+        if separator and key in keys:
+            if key in fields:
+                raise ValueError("duplicate launch field")
+            fields[key] = value
+    if "omnigent_launch_deadline" not in fields:
+        if set(fields) - {"spawn_gen"}:
+            raise ValueError("incomplete launch contract")
+        sys.exit(0)
+    generation = fields.get("spawn_gen", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", generation):
+        raise ValueError("invalid launch generation")
+    for key in ("omnigent_launch_deadline", "omnigent_launch_verified_at"):
+        if key in fields and not re.fullmatch(r"[0-9]{1,10}", fields[key]):
+            raise ValueError("invalid launch clock")
+    if "omnigent_launch_ack" in fields and fields["omnigent_launch_ack"] != generation:
+        raise ValueError("acknowledgement generation differs")
+    if "omnigent_launch_error" in fields and fields["omnigent_launch_error"] not in (
+            "launch-ended-unconfirmed", "identity-timeout", "invalid-session-record"):
+        raise ValueError("invalid launch error")
+    for key in keys:
+        if key in fields:
+            print(key + "=" + fields[key])
+except (ValueError, UnicodeError):
+    print("error: Omnigent launch: invalid launch fields", file=sys.stderr)
+    sys.exit(1)
+'
+}
+
 # The task record owns readiness alongside its existing generation and binding.
 # The observer and the agent update only their own generation under its lock.
 launch_event() { # <ack|failed> <meta> <generation> [reason]
-  local event=$1 meta=$2 gen=$3 reason=${4:-} dir lock tmp deadline now
+  local event=$1 meta=$2 gen=$3 reason=${4:-} dir lock tmp deadline now lock_wait=10
   [[ "$meta" == /*.meta && "$gen" =~ ^[A-Za-z0-9._-]+$ ]] || fail 'invalid launch receipt identity'
   fm_dirname_to dir "$meta"
   local -x FM_STATE_OVERRIDE="$dir"
@@ -171,8 +224,17 @@ launch_event() { # <ack|failed> <meta> <generation> [reason]
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   # shellcheck source=bin/fm-backlog-transition-lib.sh
   . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  if [ "$event" = ack ]; then
+    fm_backlog_meta_spawn_gen "$meta" "$dir" || fail 'invalid launch task record'
+    deadline=$(fm_meta_get "$meta" omnigent_launch_deadline)
+    [[ "$deadline" =~ ^[0-9]{1,10}$ ]] || fail 'invalid launch readiness deadline'
+    now=$(date +%s)
+    lock_wait=$((deadline - now + 1))
+    [ "$lock_wait" -gt 0 ] || fail 'launch readiness already expired'
+    [ "$lock_wait" -le 360 ] || lock_wait=360
+  fi
   lock=$(fm_meta_lock_path "$meta") || exit 1
-  fm_lock_acquire_wait_bounded "$lock" 10 || exit 1
+  fm_lock_acquire_wait_bounded "$lock" "$lock_wait" || exit 1
   tmp=$(mktemp "$dir/.launch-readiness.XXXXXX") || exit 1
   trap 'rm -f -- "$tmp"; fm_lock_release "$lock"' EXIT
   fm_backlog_meta_spawn_gen "$meta" "$dir" && [ "$FM_BACKLOG_META_SPAWN_GEN" = "$gen" ] \
@@ -364,7 +426,7 @@ naming_budget() {
 title_session() { # <server> <session-id> <harness> <title> <launch epoch>
   [ "$#" -eq 5 ] || title_fail 'invalid private naming request'
   SERVER=$1 SESSION_ID=$2
-  local wrapper title=$4 started=$5 payload budget get_deadline
+  local wrapper title=$4 started=$5 payload budget get_deadline identity_delay=1
   budget=$(naming_budget) || exit 1
   NAMING_FINAL=$((SECONDS + budget))
   get_deadline=$((SECONDS + budget / 3))
@@ -382,8 +444,20 @@ title_session() { # <server> <session-id> <harness> <title> <launch epoch>
   esac
   NAMING_WRAPPER=$wrapper NAMING_STARTED=$started
   [ -z "${FM_OMNIGENT_RECORD_META:-}" ] || record_session "$FM_OMNIGENT_RECORD_META" "${FM_OMNIGENT_RECORD_GEN:-}" 0 0
-  naming_request "$get_deadline" GET || naming_failed 1 "$REQUEST_ERROR"
-  session_is_launch "$wrapper" "$started" "${FM_OMNIGENT_HOST:-}" || naming_failed 0 "session $SESSION_ID: launch identity verification failed"
+  while :; do
+    naming_request "$get_deadline" GET || naming_failed 1 "$REQUEST_ERROR"
+    if session_is_launch "$wrapper" "$started" "${FM_OMNIGENT_HOST:-}"; then break; fi
+    # An early creation receipt can precede host binding. Keep its exact
+    # unverified identity while waiting; a concrete foreign host still refutes it.
+    if [ -n "${FM_OMNIGENT_HOST:-}" ] && session_is_launch "$wrapper" "$started" '' '.host_id == null'; then
+      get_deadline=$((NAMING_FINAL - budget / 6))
+      [ $((SECONDS + identity_delay)) -lt "$get_deadline" ] || naming_failed 1 "session $SESSION_ID: host binding not confirmed"
+      sleep "$identity_delay"
+      [ "$identity_delay" -ge 8 ] || identity_delay=$((identity_delay * 2))
+      continue
+    fi
+    naming_failed 0 "session $SESSION_ID: launch identity verification failed"
+  done
   # Record before naming: retirement depends on the recorded identity, while a
   # rejected title or label PATCH only affects presentation. The lock wait
   # leaves a sixth of the naming budget for the PATCH.
@@ -1319,6 +1393,7 @@ except Exception as error:
 OP=${1:---help}
 shift || true
 case "$OP" in
+  launch-fields) [ "$#" -eq 0 ] || fail 'launch-fields reads stdin'; launch_fields; exit ;;
   archive|retire|reconcile-retirements|_retry-retirement)
     # shellcheck source=bin/fm-omnigent-retirement-lib.sh
     . "$SCRIPT_DIR/fm-omnigent-retirement-lib.sh"

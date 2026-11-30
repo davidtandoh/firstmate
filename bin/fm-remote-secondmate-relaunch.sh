@@ -77,6 +77,8 @@ NEW_HARNESS=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^harness=//p' | tail -1)
 NEW_MODEL=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^model=//p' | tail -1)
 NEW_EFFORT=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^effort=//p' | tail -1)
 NEW_OMNIGENT=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^omnigent=//p' | tail -1)
+NEW_READINESS=$(printf '%s\n' "$RELAUNCH_OUT" | "$SCRIPT_DIR/fm-omnigent.sh" launch-fields) \
+  || die 'the host reported invalid launch readiness'
 case "$NEW_OMNIGENT" in ''|on) ;; *) die 'the host reported an invalid Omnigent mode' ;; esac
 [ -n "$NEW_HARNESS" ] || die "the host's route confirmation carried no harness to record"
 
@@ -91,6 +93,7 @@ META_TMP=$(mktemp "$STATE/.fm-remote-relaunch-meta.XXXXXX") || {
   printf 'model=%s\n' "$NEW_MODEL"
   printf 'effort=%s\n' "$NEW_EFFORT"
   [ -z "$NEW_OMNIGENT" ] || printf 'omnigent=%s\n' "$NEW_OMNIGENT"
+  [ -z "$NEW_READINESS" ] || printf '%s\n' "$NEW_READINESS"
 } >> "$META_TMP"
 # Every other line is preserved in its original relative order after the
 # refreshed harness/model/effort. A pr= line's own identity region (pr_head=
@@ -101,7 +104,7 @@ META_TMP=$(mktemp "$STATE/.fm-remote-relaunch-meta.XXXXXX") || {
 # that already had one armed.
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    harness=*|model=*|effort=*|omnigent=*) ;;
+    harness=*|model=*|effort=*|omnigent=*|spawn_gen=*|omnigent_launch_*=*) ;;
     *) printf '%s\n' "$line" >> "$META_TMP" ;;
   esac
 done < "$META"

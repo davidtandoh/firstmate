@@ -4,6 +4,8 @@
 # Run with --probe for focused session-probe and supervision checks.
 # Run with --polling for focused snapshot request-budget checks.
 # Run with --launch for early identity and launch readiness checks.
+# Run with --receipt-lock for the receipt publication-contention regression.
+# Run with --early-host for early identity before remote host binding.
 set -euo pipefail
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -78,6 +80,64 @@ fm_test_omnigent_service "$TMP_ROOT/serve" "$TMP_ROOT/tools"
 export PATH="$TMP_ROOT/tools:$PATH"
 OMNI_STATUS="$TMP_ROOT/serve/status.json"
 OMNI_RESULT="$TMP_ROOT/serve/result.json"
+early_host_checks() {
+  local -x HOME="$TMP_ROOT/early-home" FM_HOME="$TMP_ROOT/early-home"
+  local -x PATH="$TMP_ROOT/early-tools:$PATH"
+  local OMNI_RESULT="$TMP_ROOT/early-serve/result.json"
+  local -x FM_TEST_SEAM=1 FM_TEST_OMNIGENT_NAMING_BUDGET=12
+  local -x FM_OMNIGENT_SERVER=https://omnigent.example.ts.net FM_OMNIGENT_HOST=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  local -x FM_OMNIGENT_RECORD_META="$HOME/state/early.meta" FM_OMNIGENT_RECORD_GEN=early.remote.1
+  (
+  fm_test_omnigent_service "$TMP_ROOT/early-serve" "$TMP_ROOT/early-tools"
+  mkdir -p "$HOME/state"
+  printf '{"argv":["codex"]}\n' > "$OMNI_RESULT"
+  reset_early() {
+    rm -f "$TMP_ROOT/serve/host-read-count"
+    printf 'spawn_gen=early.remote.1\nomnigent=on\nomnigent_remote_server=%s\n' "$FM_OMNIGENT_SERVER" > "$FM_OMNIGENT_RECORD_META"
+  }
+  title_early() { bash "$OMNI" _title-session "$FM_OMNIGENT_SERVER" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa codex fixture "$(date +%s)"; }
+  reset_early
+  if title_early > "$TMP_ROOT/early.out" 2>&1; then fail 'an unbound host became verified'; fi
+  grep -q '^omnigent_unnamed=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ' "$FM_OMNIGENT_RECORD_META" \
+    || fail 'early remote session was discarded before host binding'
+  reset_early
+  OMNI_SESSION_HOST_AFTER=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb title_early > "$TMP_ROOT/early.out" 2>&1 \
+    || fail "expected host never became verified: $(cat "$TMP_ROOT/early.out")"
+  grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$FM_OMNIGENT_RECORD_META" || fail 'expected host binding was not recorded'
+  reset_early
+  if OMNI_SESSION_HOST=cccccccccccccccccccccccccccccccc title_early > "$TMP_ROOT/early.out" 2>&1; then fail 'foreign host was accepted'; fi
+  ! grep -Eq '^omnigent_(session|unnamed)=' "$FM_OMNIGENT_RECORD_META" || fail 'foreign host identity was kept'
+  reset_early
+  printf 'omnigent_retired_gen=early.remote.1\n' >> "$FM_OMNIGENT_RECORD_META"
+  title_early > "$TMP_ROOT/early.out" 2>&1 || true
+  ! grep -q '^omnigent_unnamed=' "$FM_OMNIGENT_RECORD_META" || fail 'late unverified identity changed a retired record'
+  reset_early
+  sed 's/early.remote.1/newer.remote.2/' "$FM_OMNIGENT_RECORD_META" > "$TMP_ROOT/newer.meta"
+  mv "$TMP_ROOT/newer.meta" "$FM_OMNIGENT_RECORD_META"
+  OMNI_SESSION_HOST=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb title_early > "$TMP_ROOT/early.out" 2>&1 || true
+  ! grep -Eq '^omnigent_(session|unnamed)=' "$FM_OMNIGENT_RECORD_META" || fail 'old identity changed a superseding record'
+  pass 'early remote identity survives absent host binding and rejects foreign or stale ownership'
+  )
+}
+case "${1:-}" in ''|--early-host) early_host_checks ;; esac
+[ "${1:-}" != --early-host ] || exit 0
+receipt_lock_checks() (
+  . "$ROOT/bin/fm-wake-lib.sh"
+  mkdir -p "$HOME/state"
+  meta="$HOME/state/worker.meta"
+  printf 'spawn_gen=lock.1\nomnigent_launch_deadline=%s\n' "$(($(date +%s) + 60))" > "$meta"
+  lock=$(fm_meta_lock_path "$meta")
+  fm_lock_acquire_wait "$lock"
+  bash "$OMNI" ack-launch "$meta" lock.1 > "$TMP_ROOT/receipt.out" 2>&1 &
+  receipt_pid=$!
+  sleep 12
+  fm_lock_release "$lock"
+  wait "$receipt_pid" || fail 'a valid receipt failed during ordinary spawn publication contention'
+  grep -qx 'omnigent_launch_ack=lock.1' "$meta" || fail 'contended receipt was not recorded'
+  pass 'receipt lock wait respects the launch readiness budget'
+)
+case "${1:-}" in ''|--receipt-lock) receipt_lock_checks ;; esac
+[ "${1:-}" != --receipt-lock ] || exit 0
 launch_checks() {
   local -x HOME="$TMP_ROOT/launch-home" FM_HOME="$TMP_ROOT/launch-home"
   local -x PATH="$TMP_ROOT/launch-tools:$PATH"
@@ -100,6 +160,18 @@ launch_checks() {
   pass 'fragmented early session identity survives a later binding failure'
 
   readiness() { bash "$OMNI" launch-status "$meta"; }
+  printf 'spawn_gen=legacy.1\n' | bash "$OMNI" launch-fields > "$TMP_ROOT/fields"
+  [ ! -s "$TMP_ROOT/fields" ] || fail 'legacy route invented readiness fields'
+  for invalid in \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_deadline=2' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=bad' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_ack=g2' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_future=unknown'; do
+    if printf '%s\n' "$invalid" | bash "$OMNI" launch-fields > "$TMP_ROOT/fields" 2> "$TMP_ROOT/fields-error"; then
+      fail 'malformed remote launch fields were accepted'
+    fi
+    [ ! -s "$TMP_ROOT/fields" ] || fail 'rejected launch fields produced a partial route'
+  done
   for _ in $(seq 1 100); do grep -q '^omnigent_launch_error=' "$meta" && break; sleep 0.1; done
   readiness > "$TMP_ROOT/result"
   jq -e '.outcome == "failed" and .reason == "launch-ended-unconfirmed"' "$TMP_ROOT/result" >/dev/null \

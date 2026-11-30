@@ -5,6 +5,9 @@
 #   fm-remote-secondmate-control.sh launch <id> <harness> <model|-> <effort|-> {herdr|rex} [traceparent [omnigent-mode [omnigent-server omnigent-host]]]
 #   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|-> [omnigent-mode [omnigent-server omnigent-host]]
 #   fm-remote-secondmate-control.sh state <id>
+#   fm-remote-secondmate-control.sh readiness <id> <spawn-generation>
+# Readiness uses the host-local fm-omnigent.sh contract and rejects a generation
+# different from the parent route. print_route carries its launch-fields projection.
 #   fm-remote-secondmate-control.sh route <id>
 #   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget]
 #   fm-remote-secondmate-control.sh send-stdin <id> [fire-and-forget]  # message on stdin
@@ -236,7 +239,10 @@ print_route() { # <id>
   printf 'model=%s\n' "$model"
   printf 'effort=%s\n' "$effort"
   [ -z "$traceparent" ] || printf 'traceparent=%s\n' "$traceparent"
-  if [ "$(fm_meta_get "$REMOTE_ENDPOINT_META" omnigent)" = on ]; then printf 'omnigent=on\n'; fi
+  if [ "$(fm_meta_get "$REMOTE_ENDPOINT_META" omnigent)" = on ]; then
+    printf 'omnigent=on\n'
+    "$SCRIPT_DIR/fm-omnigent.sh" launch-fields < "$REMOTE_ENDPOINT_META"
+  fi
 }
 
 cmd_route() {
@@ -618,6 +624,12 @@ case "${1:-}" in
   launch) shift; [ "$#" -ge 5 ] && [ "$#" -le 9 ] && [ "$#" -ne 8 ] || usage; cmd_launch "$@" ;;
   relaunch) shift; [ "$#" -ge 4 ] && [ "$#" -le 7 ] && [ "$#" -ne 6 ] || usage; cmd_relaunch "$@" ;;
   state) shift; [ "$#" -eq 1 ] || usage; validate_id "$1"; validate_home "$1"; state_value "$1" ;;
+  readiness)
+    shift; [ "$#" -eq 2 ] || usage
+    validate_id "$1"; validate_home "$1"; remote_endpoint_require "$1"
+    [ -n "$2" ] && [ "$(fm_meta_get "$REMOTE_ENDPOINT_META" spawn_gen)" = "$2" ] || die 'remote readiness generation changed'
+    "$SCRIPT_DIR/fm-omnigent.sh" launch-status "$REMOTE_ENDPOINT_META"
+    ;;
   route) shift; [ "$#" -eq 1 ] || usage; cmd_route "$1" ;;
   send) shift; [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage; cmd_send "$@" ;;
   send-stdin) shift; [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; cmd_send_stdin "$@" ;;
