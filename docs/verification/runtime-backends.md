@@ -546,7 +546,7 @@ ok - 2.1.332 (Claude Code) directory home trust=true: composer reached
 
 The prompt named the added directory's repository root and offered `No, exit`; the accepted record was `projects[home].hasTrustDialogAccepted: true`.
 The guard compares the production read-only check with each real harness outcome and fails with the installed version if the vendor behavior changes.
-[`tests/fm-claude-home-trust.test.sh`](../../tests/fm-claude-home-trust.test.sh) covers malformed records, bounded reads, account inventory, command quoting, and bootstrap output; [`tests/fm-worker-account.test.sh`](../../tests/fm-worker-account.test.sh) covers the pre-launch refusal.
+[`tests/fm-claude-home-trust.test.sh`](../../tests/fm-claude-home-trust.test.sh) covers malformed records, bounded reads, account inventory, command quoting, and bootstrap output; [`tests/fm-worker-account.test.sh`](../../tests/fm-worker-account.test.sh) covers the advisory warning and continued launch.
 The same check runs on the host that owns the home and the account stores, independent of the worker's runtime backend.
 The guard does not prove a remote host's installed Claude version; run it on that host after an upgrade.
 

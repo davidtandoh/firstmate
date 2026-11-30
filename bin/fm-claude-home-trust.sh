@@ -2,7 +2,6 @@
 # Read-only Claude home-trust readiness. Never writes or repairs a trust store.
 # Usage: fm-claude-home-trust.sh [--account ordinary|PATH] [--problems-only]
 #        fm-claude-home-trust.sh --account ordinary|PATH --json
-# Raw spawn preflight also accepts --raw-command <literal launch command>.
 # Default inventory: ordinary, ambient selector, automatic .claude_b, home pin,
 # declared list, and each per-secondmate Claude pin, deduplicated by selector.
 # FM_HOME selects the home; FM_CONFIG_OVERRIDE selects its configuration.
@@ -17,14 +16,13 @@ FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$SCRIPT_DIR/..}}
 CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
-selected= problems=0 json=0 raw=
+selected= problems=0 json=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --account) [ "$#" -ge 2 ] || exit 2; selected=$2; [ -n "$selected" ] || exit 2; shift ;;
     --problems-only) problems=1 ;;
     --json) json=1 ;;
-    --raw-command) [ "$#" -ge 2 ] || exit 2; raw=$2; shift ;;
-    --help) sed -n '2,13p' "$0"; exit 0 ;;
+    --help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "error: unknown home-trust option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -63,7 +61,6 @@ fi
 rc=0
 for account in "${accounts[@]}"; do
   args=(--home "$FM_HOME" --account "$account")
-  [ -z "$raw" ] || args+=(--raw-command "$raw")
   [ "$json" = 0 ] || args+=(--json)
   if out=$(python3 -B "$SCRIPT_DIR/fm-claude-home-trust.py" "${args[@]}"); then
     [ "$problems" = 1 ] || printf '%s\n' "$out"

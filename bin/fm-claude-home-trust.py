@@ -49,25 +49,8 @@ def main():
     parser.add_argument('--home', required=True)
     parser.add_argument('--account', required=True)
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--raw-command', default='', help='inspect a raw launch\'s leading literal account assignment')
     args = parser.parse_args()
     home = str(Path(args.home).resolve(strict=True))
-    if args.raw_command:
-        # The raw launcher preserves leading assignments. Parse them as data,
-        # never execute or expand a command while inspecting readiness.
-        words = shlex.split(args.raw_command)
-        assigned = False
-        for word in words:
-            if '=' not in word:
-                break
-            key, value = word.split('=', 1)
-            if key == 'CLAUDE_CONFIG_DIR':
-                if not value or any(char in value for char in '$`~'):
-                    parser.error('raw CLAUDE_CONFIG_DIR must be a literal nonempty path for home trust inspection; use a canonical harness launch')
-                args.account = value
-                assigned = True
-        if not assigned and any(word.startswith('CLAUDE_CONFIG_DIR=') for word in words):
-            parser.error('raw account selector is not a leading literal assignment; use a canonical harness launch')
     state, reason = inspect(home, args.account)
     # An inherited selector must not silently turn the ordinary command into
     # another account. The command only unsets it; it never selects a directory.

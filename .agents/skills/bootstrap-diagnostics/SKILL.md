@@ -29,7 +29,8 @@ When any diagnostic needs captain attention, report the plain consequence and re
   Scout briefs check the same floor when scaffolded and ask for a text report instead of a Lavish loop, so scaffold a visual scout only after that rerun confirms compatibility.
 - `MISSING_MANUAL: <tool> (instructions: <url>)` - tell the captain why the tool is required and give them the printed instructions URL, but do not pass the tool to `bin/fm-bootstrap.sh install`; wait for the captain to complete the manual installation, then rerun session start to confirm the dependency is present.
 - `BACKEND_INVALID: <name> (known: <names>)` - the resolved runtime backend has no verified dependency or lifecycle contract, so do not dispatch work until the invalid `FM_BACKEND` or `config/backend` value is corrected to one of the listed backends.
-- `CLAUDE_HOME_TRUST: untrusted|unknown ...` - give the captain the printed account command and explain that Claude workers on that account cannot start until the owner accepts the home folder trust interactively and exits Claude.
+- `CLAUDE_HOME_TRUST: untrusted|unknown ...` - give the captain the printed account command and explain that Claude workers on that account may pause at a folder trust prompt until the owner accepts the home folder trust interactively and exits Claude.
+  This check is advisory and is not a dispatch prerequisite.
   Never write or repair the account trust store or answer the trust prompt for the owner.
   Unknown means the record could not be read or validated, not standing consent; rerun the read-only check after the owner resolves it.
   Other harnesses and trusted accounts remain available; [configuration](../../../docs/configuration.md#several-claude-accounts-configclaude-accounts) owns account coverage and the remote-home behavior.

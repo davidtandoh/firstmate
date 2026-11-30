@@ -356,7 +356,6 @@ test_raw_claude_account_override_is_kept_without_a_pin() {
   local out rc id=acct-raw-unpinned
   new_case raw-unpinned claude
   mkdir -p "$CASE/other"
-  fm_test_claude_home_trust "$HOME_DIR" "$CASE/other/.claude.json"
   out=$(spawn_ship "$id" --harness "CLAUDE_CONFIG_DIR=$CASE/other ANTHROPIC_API_KEY=override-key claude --print raw"); rc=$?
   expect_code 0 "$rc" "an unpinned home should accept a raw Claude account override: $out"
   assert_not_contains "$out" "account=" "an unpinned raw spawn must not report an account"
@@ -543,18 +542,25 @@ test_automatic_native_accounts() {
   pass 'native automatic routing enforces personal and GuideX accounts in the actual child'
 }
 
-test_untrusted_home_refuses_before_launch() {
+test_untrusted_home_warns_and_launches() {
   local out rc id=acct-home-untrusted
   new_case home-untrusted claude
   signed_in_claude_root "$CASE/work"
   printf '%s\n' "$CASE/work" > "$HOME_DIR/config/claude-account"
   rm "$CASE/work/.claude.json"
   out=$(FM_TEST_UNTRUSTED_HOME=1 spawn_ship "$id"); rc=$?
-  expect_code 1 "$rc" "an account without home trust must refuse: $out"
-  assert_refused_before_launch "$id" "$out" "CLAUDE_HOME_TRUST: untrusted"
-  assert_contains "$out" "CLAUDE_CONFIG_DIR=" "the refusal names the selected account command"
-  assert_absent "$CASE/work/.claude.json" "the refusal must not seed account trust"
-  pass "an untrusted home refuses before a worker or task record exists"
+  expect_code 0 "$rc" "an account without home trust must still launch: $out"
+  assert_contains "$out" "warning: CLAUDE_HOME_TRUST: untrusted account=$CASE/work" "the warning names the selected account"
+  assert_contains "$out" "cd $HOME_DIR && CLAUDE_CONFIG_DIR=$CASE/work claude" "the warning includes the exact owner command"
+  assert_contains "$out" 'launching continues' "the warning is advisory"
+  [ "$(printf '%s\n' "$out" | grep -c 'warning: CLAUDE_HOME_TRUST:')" = 1 ] || fail 'spawn must emit one trust warning'
+  [ -f "$HOME_DIR/state/$id.meta" ] || fail "an advisory warning must allow task publication"
+  run_pane
+  assert_grep "CLAUDE_CONFIG_DIR=$CASE/work" "$CASE/claude-worker" "the untrusted account still runs the worker"
+  HOME="$HOME_DIR/user-home" python3 -B "$ROOT/bin/fm-claude-home-trust.py" --home "$HOME_DIR" --account "$CASE/work" --json > "$CASE/readiness.json"
+  expect_code 1 "$?" 'launch must not establish home trust'
+  [ "$(jq -r .state "$CASE/readiness.json")" = untrusted ] || fail 'launch established home trust'
+  pass "an untrusted home warns once and launches without establishing home trust"
 
   new_case home-untrusted-pi pi
   out=$(FM_TEST_UNTRUSTED_HOME=1 spawn_ship acct-home-pi --model gpt-5.5); rc=$?
@@ -564,7 +570,8 @@ test_untrusted_home_refuses_before_launch() {
 }
 
 if [ "${1:-}" = --home-trust ]; then
-  test_untrusted_home_refuses_before_launch
+  test_untrusted_home_warns_and_launches
+  test_raw_claude_account_override_is_kept_without_a_pin
   exit 0
 fi
 
@@ -577,7 +584,7 @@ if [ "${1:-}" = --claude-accounts ]; then
   exit 0
 fi
 
-test_untrusted_home_refuses_before_launch
+test_untrusted_home_warns_and_launches
 test_unconfigured_automatic_routing_is_inert
 test_automatic_native_accounts
 test_remote_secondmate_refuses_account() {

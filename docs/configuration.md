@@ -1948,7 +1948,9 @@ Like the single pin, the list is not inherited into secondmate homes.
 Before using a Claude account, open Claude Code interactively in the Firstmate home with that account and accept the folder trust, then `/exit`.
 Session-start bootstrap checks the ordinary account, declared directories, automatic and ambient selectors, and per-secondmate Claude pins without changing their trust records.
 An untrusted or unreadable record produces an actionable diagnostic with the exact account command.
-A Claude spawn refuses until its selected account trusts the launching Firstmate home; other harnesses continue normally.
+A canonical Claude spawn, or a raw launch with a pinned account, emits one warning when its selected account has not trusted the launching Firstmate home.
+The warning includes the exact account command and does not block launching.
+Unpinned raw commands are not parsed for account selection.
 Claude needs this separate home consent because workers receive channel directories through `--add-dir` outside their task worktree.
 The existing launch-directory trust registration does not establish that consent.
 Each secondmate home checks its own worker accounts, while a local secondmate's pin must also trust the parent home that supplies its inbox.

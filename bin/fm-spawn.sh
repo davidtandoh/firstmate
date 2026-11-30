@@ -3916,14 +3916,11 @@ if [ "$CLAUDE_AUTO_SELECTED" = 1 ]; then
   fi
 fi
 
-# Additional channel directories belong to this home, outside the launch
-# worktree. Its selected account must already trust the home before any
-# worktree, endpoint, or launch-directory trust registration is created.
-if [ "$HARNESS" = claude ]; then
-  CLAUDE_HOME_TRUST_ARGS=(--account "${CLAUDE_CONFIG_DIR:-ordinary}" --problems-only)
-  [ "$RAW_LAUNCH" = 0 ] || CLAUDE_HOME_TRUST_ARGS+=(--raw-command "$RAW_COMMAND")
-  FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-claude-home-trust.sh" \
-    "${CLAUDE_HOME_TRUST_ARGS[@]}" || exit 1
+if [ "$HARNESS" = claude ] && { [ "$RAW_LAUNCH" = 0 ] || [ -n "$WORKER_ACCOUNT" ]; }; then
+  if ! CLAUDE_HOME_TRUST_WARNING=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-claude-home-trust.sh" \
+    --account "${CLAUDE_CONFIG_DIR:-ordinary}" --problems-only); then
+    printf 'warning: %s; launching continues\n' "$CLAUDE_HOME_TRUST_WARNING" >&2
+  fi
 fi
 
 secondmate_registry_value() {
