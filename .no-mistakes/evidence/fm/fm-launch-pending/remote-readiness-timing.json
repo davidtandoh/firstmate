@@ -1,0 +1,1 @@
+{"command": ["bash", "tests/fm-remote-secondmate-trace-context.test.sh", "--readiness"], "duration_ms": 79775, "exit": 0, "gate_skip": false, "timeout_secs": 90}

@@ -1,0 +1,62 @@
+{
+  "limitation": "Isolated fixture coverage only. Main owns the explicitly deferred post-merge real wrapped-worker acceptance on Mac mini and K8. No real agent or shared service lifecycle was driven.",
+  "live": false,
+  "runs": [
+    {
+      "command": [
+        "bash",
+        "tests/fm-task-delivery.test.sh",
+        "--worker-delivery"
+      ],
+      "duration_ms": 37709,
+      "exit": 0,
+      "gate_skip": false,
+      "timeout_secs": 120
+    },
+    {
+      "command": [
+        "bash",
+        "tests/fm-omnigent.test.sh",
+        "--launch"
+      ],
+      "duration_ms": 5579,
+      "exit": 0,
+      "gate_skip": false,
+      "timeout_secs": 90
+    },
+    {
+      "command": [
+        "bash",
+        "tests/fm-omnigent.test.sh",
+        "--receipt-lock"
+      ],
+      "duration_ms": 13549,
+      "exit": 0,
+      "gate_skip": false,
+      "timeout_secs": 90
+    },
+    {
+      "command": [
+        "bash",
+        "tests/fm-omnigent.test.sh",
+        "--early-host"
+      ],
+      "duration_ms": 22785,
+      "exit": 0,
+      "gate_skip": false,
+      "timeout_secs": 90
+    },
+    {
+      "command": [
+        "bash",
+        "tests/fm-remote-secondmate-trace-context.test.sh",
+        "--readiness"
+      ],
+      "duration_ms": 79775,
+      "exit": 0,
+      "gate_skip": false,
+      "timeout_secs": 90
+    }
+  ],
+  "target_commit": "41183137c3f06a9f74a63c1c42331f6dfe4b3669"
+}

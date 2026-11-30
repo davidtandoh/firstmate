@@ -1,0 +1,3 @@
+ok - only native Omnigent launch commands identify an agent
+ok - session detection, explicit home policy, and inherited mode fail closed
+ok - early remote identity survives absent host binding and rejects foreign or stale ownership

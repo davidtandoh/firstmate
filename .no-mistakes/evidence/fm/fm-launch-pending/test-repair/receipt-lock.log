@@ -1,0 +1,3 @@
+ok - only native Omnigent launch commands identify an agent
+ok - session detection, explicit home policy, and inherited mode fail closed
+ok - receipt lock wait respects the launch readiness budget

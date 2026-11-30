@@ -1,0 +1,57 @@
+[
+  {
+    "command": [
+      "bash",
+      "tests/fm-task-delivery.test.sh",
+      "--worker-delivery"
+    ],
+    "duration_seconds": 26.297,
+    "exit": 0,
+    "name": "worker-delivery",
+    "timeout_seconds": 90
+  },
+  {
+    "command": [
+      "bash",
+      "tests/fm-omnigent.test.sh",
+      "--launch"
+    ],
+    "duration_seconds": 5.029,
+    "exit": 0,
+    "name": "launch",
+    "timeout_seconds": 90
+  },
+  {
+    "command": [
+      "bash",
+      "tests/fm-omnigent.test.sh",
+      "--receipt-lock"
+    ],
+    "duration_seconds": 15.537,
+    "exit": 0,
+    "name": "receipt-lock",
+    "timeout_seconds": 45
+  },
+  {
+    "command": [
+      "bash",
+      "tests/fm-omnigent.test.sh",
+      "--early-host"
+    ],
+    "duration_seconds": 22.573,
+    "exit": 0,
+    "name": "early-host",
+    "timeout_seconds": 60
+  },
+  {
+    "command": [
+      "bash",
+      "tests/fm-remote-secondmate-trace-context.test.sh",
+      "--readiness"
+    ],
+    "duration_seconds": 75.262,
+    "exit": 0,
+    "name": "remote-readiness",
+    "timeout_seconds": 90
+  }
+]

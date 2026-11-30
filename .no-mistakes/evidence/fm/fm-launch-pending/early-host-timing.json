@@ -1,0 +1,1 @@
+{"command": ["bash", "tests/fm-omnigent.test.sh", "--early-host"], "duration_ms": 22785, "exit": 0, "gate_skip": false, "timeout_secs": 90}

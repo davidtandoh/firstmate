@@ -1,0 +1,8 @@
+ok - only native Omnigent launch commands identify an agent
+ok - session detection, explicit home policy, and inherited mode fail closed
+ok - fragmented early session identity survives a later binding failure
+error: Omnigent launch: launch generation is superseded or retired
+error: Omnigent launch: launch generation is superseded or retired
+ok - launch readiness requires this generation and both identity and brief consumption
+error: Omnigent launch: launch readiness already expired
+ok - unconfirmed launch fails within its budget without discarding its session

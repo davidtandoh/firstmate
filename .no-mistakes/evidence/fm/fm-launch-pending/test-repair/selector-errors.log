@@ -1,0 +1,2 @@
+['--unknown']: exit 2 with usage; no test output
+['--worker-delivery', 'extra']: exit 2 with usage; no test output
