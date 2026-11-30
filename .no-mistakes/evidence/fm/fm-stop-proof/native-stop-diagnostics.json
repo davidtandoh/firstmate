@@ -1,0 +1,33 @@
+{
+  "receipt_observed_before_exit_return": {
+    "completed": false,
+    "key": {
+      "generation": "live.1",
+      "home": "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw",
+      "server": "http://127.0.0.1:52131",
+      "session": "539a9758c6fe422fb3bdb2ba97fdf6a3",
+      "task": "live"
+    },
+    "runner": "runner_token_d3b28b49dc3fac3eac2bbd20d059c955",
+    "schema": 1
+  },
+  "session": {
+    "active_response_id": null,
+    "archived": false,
+    "id": "539a9758c6fe422fb3bdb2ba97fdf6a3",
+    "runner_id": "runner_token_d3b28b49dc3fac3eac2bbd20d059c955",
+    "runner_online": false,
+    "status": "idle"
+  },
+  "session_read_command": [
+    "curl",
+    "--silent",
+    "--show-error",
+    "--fail",
+    "--max-time",
+    "5",
+    "http://127.0.0.1:52131/v1/sessions/539a9758c6fe422fb3bdb2ba97fdf6a3"
+  ],
+  "session_read_exit": 0,
+  "timing_note": "Session read below occurred after the driver cleanup; it does not prove which state the confirmation poll observed."
+}

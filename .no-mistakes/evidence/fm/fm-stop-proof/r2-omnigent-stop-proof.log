@@ -1,0 +1,12 @@
+ok - only native Omnigent launch commands identify an agent
+ok - session detection, explicit home policy, and inherited mode fail closed
+ok - a verified native stop survives its exit command for later probes and locked cleanup
+ok - stop proof survives archive success and failure independently of the archive retry
+ok - a changed generation, session, server, runner, wrapper, response or owner state invalidates stop proof
+ok - stop proof needs a dead or absent recorded attach client
+ok - only a complete, exact, owner-only receipt is stop proof; intent and idle snapshots are not
+ok - a lost acknowledgement or an unsaved receipt refuses the success claim
+ok - a launch that failed before any create request can be cleaned up from its receipt
+ok - a changed generation, absent or unsafe receipt, late session, or live launcher keeps the launch unknown
+ok - a launch that reached the runtime keeps its identity and stays protected
+ok - only a task-bound launch records its attempt

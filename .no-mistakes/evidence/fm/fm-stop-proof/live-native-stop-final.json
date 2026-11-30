@@ -1,0 +1,113 @@
+[
+  {
+    "command": [
+      "bin/fm-lab-home.sh",
+      "create",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw"
+    ],
+    "exit": 0,
+    "output": "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw\n"
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "new-session",
+      "-d",
+      "-s",
+      "fm-live",
+      "-n",
+      "fm-live",
+      "-c",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA",
+      "env",
+      "FM_OMNIGENT_RECORD_META=/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw/state/live.meta",
+      "FM_OMNIGENT_RECORD_GEN=live.1",
+      "FM_TASK_ID=live",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/bin/fm-omnigent.sh",
+      "run",
+      "codex",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--disable",
+      "hooks",
+      ""
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "capture-pane",
+      "-p",
+      "-t",
+      "fm-live"
+    ],
+    "exit": 0,
+    "output": "\n  >_ OpenAI Codex (v0.172.0)\n     ~/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA\n  permissions: YOLO mode\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6-Astra high \u00b7 /Users/davidtandoh/.no-mistakes/worktrees/\n  e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA\n  \u2190 for agents \u00b7 ? for shortcuts                      \u26a0 4 warnings \u00b7 f2 to view\nOmnigent: http://127.0.0.1:52131/c/539a9758c6fe422fb3bdb2ba97fdf6a3\n"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "http://127.0.0.1:52131/v1/sessions/539a9758c6fe422fb3bdb2ba97fdf6a3"
+    ],
+    "exit": 0,
+    "output": "{\"active_response_id\": null, \"archived\": false, \"id\": \"539a9758c6fe422fb3bdb2ba97fdf6a3\", \"labels\": {\"omnigent.client_surface\": \"cli\", \"omnigent.ui\": \"terminal\", \"omnigent.wrapper\": \"codex-native-ui\"}, \"runner_id\": \"runner_token_d3b28b49dc3fac3eac2bbd20d059c955\", \"runner_online\": true, \"status\": \"idle\"}"
+  },
+  {
+    "command": [
+      "bin/fm-control.sh",
+      "live",
+      "exit"
+    ],
+    "exit": 1,
+    "output": "fm-gate-refuse: gate agent lifecycle permitted only against lab home /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw\nerror: exit-delivered live interrupt=not-needed exit-command=delivered agent-state=unknown exit=unconfirmed; the agent did not stop within 30s\n"
+  },
+  {
+    "failure": "(['bin/fm-control.sh', 'live', 'exit'], 1, 'fm-gate-refuse: gate agent lifecycle permitted only against lab home /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-native-lab-yl941_fw\\nerror: exit-delivered live interrupt=not-needed exit-command=delivered agent-state=unknown exit=unconfirmed; the agent did not stop within 30s\\n')"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "http://127.0.0.1:52131/v1/sessions/539a9758c6fe422fb3bdb2ba97fdf6a3/resources/terminals"
+    ],
+    "exit": 22,
+    "output": "curl: (22) The requested URL returned error: 503\n"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "http://127.0.0.1:52131/v1/sessions/539a9758c6fe422fb3bdb2ba97fdf6a3/resources/terminals"
+    ],
+    "exit": 22,
+    "output": "curl: (22) The requested URL returned error: 503\n"
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "kill-server"
+    ],
+    "exit": 1,
+    "output": "no server running on /private/tmp/fml.6coibiqg/tmux-501/fm-lab\n"
+  }
+]

@@ -1,0 +1,112 @@
+[
+  {
+    "command": [
+      "bin/fm-lab-home.sh",
+      "create",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8"
+    ],
+    "exit": 0,
+    "output": "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "probe",
+      "--fresh",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "unknown\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "run",
+      "codex",
+      ""
+    ],
+    "exit": 1,
+    "output": "preflight record: [Errno 2] No such file or directory: '/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/missing-preflight.json'\nerror: Omnigent launch: invalid preflight handoff\n"
+  },
+  {
+    "receipt": "spawn_gen=live.1\nomnigent_launcher_pid=48777\nomnigent_launcher_start=Mon Nov 30 11:14:21 2026\nomnigent_launch_attempt=never-attempted:preflight\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "probe",
+      "--fresh",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "dead\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "launch-status",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "{\"generation\":\"live.1\",\"outcome\":\"failed\",\"reason\":\"never-attempted\",\"session\":\"\"}\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "run",
+      "codex",
+      ""
+    ],
+    "exit": 1,
+    "output": "preflight record: [Errno 2] No such file or directory: '/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/missing-preflight.json'\nerror: Omnigent launch: invalid preflight handoff\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "probe",
+      "--fresh",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "dead\n"
+  },
+  {
+    "result": "clean retry over never-attempted reaches preflight and retains safe absence proof"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "run",
+      "codex",
+      ""
+    ],
+    "exit": 1,
+    "output": "error: earlier attempt may have created a session; use the separate owner-stop path\nerror: Omnigent launch: cannot record this launch attempt\n"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "probe",
+      "--fresh",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "unknown\n"
+  },
+  {
+    "result": "uncertain same-generation receipt stays byte-identical and probe stays unknown"
+  },
+  {
+    "command": [
+      "bin/fm-omnigent.sh",
+      "probe",
+      "--fresh",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.fm-stop-live-k9qbfgg8/state/live.meta"
+    ],
+    "exit": 0,
+    "output": "unknown\n"
+  },
+  {
+    "result": "unsafe receipt permissions refuse absence proof"
+  }
+]

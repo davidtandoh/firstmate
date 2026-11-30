@@ -1,0 +1,115 @@
+[
+  {
+    "command": [
+      "bin/fm-lab-home.sh",
+      "create",
+      "/tmp/fm-lab.3z94on8s"
+    ],
+    "exit": 0,
+    "output": "/tmp/fm-lab.3z94on8s\n"
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "new-session",
+      "-d",
+      "-s",
+      "fm-live",
+      "-n",
+      "fm-live",
+      "-c",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA",
+      "env",
+      "FM_OMNIGENT_RECORD_META=/tmp/fm-lab.3z94on8s/state/live.meta",
+      "FM_OMNIGENT_RECORD_GEN=live.1",
+      "FM_TASK_ID=live",
+      "/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/bin/fm-omnigent.sh",
+      "run",
+      "codex",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--disable",
+      "hooks",
+      ""
+    ],
+    "exit": 0,
+    "output": ""
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "capture-pane",
+      "-p",
+      "-t",
+      "fm-live"
+    ],
+    "exit": 0,
+    "output": "\n  >_ OpenAI Codex (v0.172.0)\n     ~/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA\n  permissions: YOLO mode\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\u203a Ask Codex to do anything\n\n  GPT-6-Astra high \u00b7 /Users/davidtandoh/.no-mistakes/worktrees/\n  e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA\nOmnigent: http://127.0.0.1:52131/c/c4a0c80c9c364d659cee0343a1077ad6\n"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "http://127.0.0.1:52131/v1/sessions/c4a0c80c9c364d659cee0343a1077ad6"
+    ],
+    "exit": 0,
+    "output": "{\"active_response_id\": null, \"archived\": false, \"id\": \"c4a0c80c9c364d659cee0343a1077ad6\", \"labels\": {\"omnigent.client_surface\": \"cli\", \"omnigent.ui\": \"terminal\", \"omnigent.wrapper\": \"codex-native-ui\"}, \"runner_id\": \"runner_token_90622d4c80600853302e77cc7ee2fa0e\", \"runner_online\": true, \"status\": \"idle\"}"
+  },
+  {
+    "command": [
+      "bin/fm-control.sh",
+      "live",
+      "exit"
+    ],
+    "exit": 3,
+    "output": "error: refusing fleet lifecycle from inside a no-mistakes gate worktree (/Users/davidtandoh/.no-mistakes/repos/e54530c4a65d.git)\n"
+  },
+  {
+    "failure": "real fm-control exit did not confirm the stop"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "http://127.0.0.1:52131/v1/sessions/c4a0c80c9c364d659cee0343a1077ad6/resources/terminals"
+    ],
+    "exit": 0,
+    "output": "{\"data\": [{\"environment\": \"env_terminal_codex_main\", \"id\": \"terminal_codex_main\", \"metadata\": {\"running\": true, \"session_key\": \"main\", \"terminal_name\": \"codex\", \"tmux_socket\": \"/tmp/omnigent-terminal-t4nqot79/tmux.sock\", \"tmux_target\": \"main\"}, \"name\": \"codex:main\", \"object\": \"session.resource\", \"session_id\": \"c4a0c80c9c364d659cee0343a1077ad6\", \"type\": \"terminal\"}], \"first_id\": \"terminal_codex_main\", \"has_more\": false, \"last_id\": \"terminal_codex_main\", \"object\": \"list\"}"
+  },
+  {
+    "command": [
+      "curl",
+      "--silent",
+      "--show-error",
+      "--fail",
+      "--max-time",
+      "5",
+      "-X",
+      "DELETE",
+      "http://127.0.0.1:52131/v1/sessions/c4a0c80c9c364d659cee0343a1077ad6/resources/terminals/terminal_codex_main"
+    ],
+    "exit": 0,
+    "output": "{\"id\":\"terminal_codex_main\",\"object\":\"session.resource.deleted\",\"deleted\":true}"
+  },
+  {
+    "command": [
+      "tmux",
+      "-L",
+      "fm-lab",
+      "kill-server"
+    ],
+    "exit": 1,
+    "output": "no server running on /private/tmp/fm-lab.3z94on8s/tmux/tmux-501/fm-lab\n"
+  }
+]

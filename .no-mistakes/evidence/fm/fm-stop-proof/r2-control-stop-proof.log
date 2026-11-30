@@ -1,0 +1,6 @@
+ok - a closed endpoint completes native stop proof only with an ended attach process
+ok - cleanup in a later command accepts a standalone verified exit, whether or not archive succeeds
+ok - relaunch after a standalone verified exit launches exactly one replacement without a second stop
+ok - a lost acknowledgement, an unsaved receipt, or another runner preserves the task; a refused cleanup resumes
+ok - saved stop proof serves a later relaunch on the herdr adapter as it does on tmux
+ok - a launch that never reached the runtime is cleaned up or relaunched; a possible create is preserved

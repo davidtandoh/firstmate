@@ -1,0 +1,9 @@
+{
+  "command": [
+    "bin/fm-herdr-lab.sh",
+    "prepare",
+    "fm-lab-stop-proof"
+  ],
+  "exit": 1,
+  "output": "fm-herdr-lab: session 'fm-lab-stop-proof' would bind a 135-byte socket path, over the 103-byte sun_path limit: /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8P0WD6FHBD1MSTX35HP4PCA/.h/herdr/sessions/fm-lab-stop-proof/herdr-client.sock\n"
+}
