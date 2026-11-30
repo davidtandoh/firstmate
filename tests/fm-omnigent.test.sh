@@ -3,6 +3,9 @@
 # Run with --claude-accounts for focused Claude account boundary checks.
 # Run with --probe for focused session-probe and supervision checks.
 # Run with --polling for focused snapshot request-budget checks.
+# Run with --launch for early identity and launch readiness checks.
+# Run with --receipt-lock for the receipt publication-contention regression.
+# Run with --early-host for early identity before remote host binding.
 set -euo pipefail
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -77,6 +80,150 @@ fm_test_omnigent_service "$TMP_ROOT/serve" "$TMP_ROOT/tools"
 export PATH="$TMP_ROOT/tools:$PATH"
 OMNI_STATUS="$TMP_ROOT/serve/status.json"
 OMNI_RESULT="$TMP_ROOT/serve/result.json"
+early_host_checks() {
+  local -x HOME="$TMP_ROOT/early-home" FM_HOME="$TMP_ROOT/early-home"
+  local -x PATH="$TMP_ROOT/early-tools:$PATH"
+  local OMNI_RESULT="$TMP_ROOT/early-serve/result.json"
+  local -x FM_TEST_SEAM=1 FM_TEST_OMNIGENT_NAMING_BUDGET=12
+  local -x FM_OMNIGENT_SERVER=https://omnigent.example.ts.net FM_OMNIGENT_HOST=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  local -x FM_OMNIGENT_RECORD_META="$HOME/state/early.meta" FM_OMNIGENT_RECORD_GEN=early.remote.1
+  (
+  fm_test_omnigent_service "$TMP_ROOT/early-serve" "$TMP_ROOT/early-tools"
+  mkdir -p "$HOME/state"
+  printf '{"argv":["codex"]}\n' > "$OMNI_RESULT"
+  reset_early() {
+    rm -f "$TMP_ROOT/serve/host-read-count"
+    printf 'spawn_gen=early.remote.1\nomnigent=on\nomnigent_remote_server=%s\n' "$FM_OMNIGENT_SERVER" > "$FM_OMNIGENT_RECORD_META"
+  }
+  title_early() { bash "$OMNI" _title-session "$FM_OMNIGENT_SERVER" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa codex fixture "$(date +%s)"; }
+  reset_early
+  if title_early > "$TMP_ROOT/early.out" 2>&1; then fail 'an unbound host became verified'; fi
+  grep -q '^omnigent_unnamed=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ' "$FM_OMNIGENT_RECORD_META" \
+    || fail 'early remote session was discarded before host binding'
+  reset_early
+  OMNI_SESSION_HOST_AFTER=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb title_early > "$TMP_ROOT/early.out" 2>&1 \
+    || fail "expected host never became verified: $(cat "$TMP_ROOT/early.out")"
+  grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$FM_OMNIGENT_RECORD_META" || fail 'expected host binding was not recorded'
+  reset_early
+  if OMNI_SESSION_HOST=cccccccccccccccccccccccccccccccc title_early > "$TMP_ROOT/early.out" 2>&1; then fail 'foreign host was accepted'; fi
+  ! grep -Eq '^omnigent_(session|unnamed)=' "$FM_OMNIGENT_RECORD_META" || fail 'foreign host identity was kept'
+  reset_early
+  printf 'omnigent_retired_gen=early.remote.1\n' >> "$FM_OMNIGENT_RECORD_META"
+  title_early > "$TMP_ROOT/early.out" 2>&1 || true
+  ! grep -q '^omnigent_unnamed=' "$FM_OMNIGENT_RECORD_META" || fail 'late unverified identity changed a retired record'
+  reset_early
+  sed 's/early.remote.1/newer.remote.2/' "$FM_OMNIGENT_RECORD_META" > "$TMP_ROOT/newer.meta"
+  mv "$TMP_ROOT/newer.meta" "$FM_OMNIGENT_RECORD_META"
+  OMNI_SESSION_HOST=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb title_early > "$TMP_ROOT/early.out" 2>&1 || true
+  ! grep -Eq '^omnigent_(session|unnamed)=' "$FM_OMNIGENT_RECORD_META" || fail 'old identity changed a superseding record'
+  pass 'early remote identity survives absent host binding and rejects foreign or stale ownership'
+  )
+}
+case "${1:-}" in ''|--early-host) early_host_checks ;; esac
+[ "${1:-}" != --early-host ] || exit 0
+receipt_lock_checks() (
+  . "$ROOT/bin/fm-wake-lib.sh"
+  mkdir -p "$HOME/state"
+  meta="$HOME/state/worker.meta"
+  printf 'spawn_gen=lock.1\nomnigent_launch_deadline=%s\n' "$(($(date +%s) + 60))" > "$meta"
+  lock=$(fm_meta_lock_path "$meta")
+  fm_lock_acquire_wait "$lock"
+  bash "$OMNI" ack-launch "$meta" lock.1 > "$TMP_ROOT/receipt.out" 2>&1 &
+  receipt_pid=$!
+  sleep 12
+  fm_lock_release "$lock"
+  wait "$receipt_pid" || fail 'a valid receipt failed during ordinary spawn publication contention'
+  grep -qx 'omnigent_launch_ack=lock.1' "$meta" || fail 'contended receipt was not recorded'
+  pass 'receipt lock wait respects the launch readiness budget'
+)
+case "${1:-}" in ''|--receipt-lock) receipt_lock_checks ;; esac
+[ "${1:-}" != --receipt-lock ] || exit 0
+launch_checks() {
+  local -x HOME="$TMP_ROOT/launch-home" FM_HOME="$TMP_ROOT/launch-home"
+  local -x PATH="$TMP_ROOT/launch-tools:$PATH"
+  (
+  fm_test_omnigent_service "$TMP_ROOT/launch-serve" "$TMP_ROOT/launch-tools"
+  state="$HOME/state"
+  mkdir -p "$state" "$TMP_ROOT/worktree"
+  now=$(date +%s)
+  gen=s$now.1.1
+  meta="$state/worker.meta"
+  printf 'harness=codex\nkind=scout\nworktree=%s\nomnigent=on\nspawn_gen=%s\nomnigent_launch_deadline=%s\n' \
+    "$TMP_ROOT/worktree" "$gen" "$((now + 360))" > "$meta"
+  export FM_OMNIGENT_RECORD_META="$meta" FM_OMNIGENT_RECORD_GEN="$gen"
+  rc=0
+  OMNI_RECORD_MODE=early-failure bash "$OMNI" run codex 'brief' 2> "$TMP_ROOT/error" || rc=$?
+  [ "$rc" = 1 ] || fail 'binding failure lost the native exit status'
+  for _ in $(seq 1 100); do grep -q '^omnigent_session=' "$meta" && break; sleep 0.1; done
+  grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$meta" \
+    || fail 'binding failure lost its early session identity'
+  pass 'fragmented early session identity survives a later binding failure'
+
+  readiness() { bash "$OMNI" launch-status "$meta"; }
+  printf 'spawn_gen=legacy.1\n' | bash "$OMNI" launch-fields > "$TMP_ROOT/fields"
+  [ ! -s "$TMP_ROOT/fields" ] || fail 'legacy route invented readiness fields'
+  for invalid in \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_deadline=2' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=bad' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_ack=g2' \
+    $'spawn_gen=g1\nomnigent_launch_deadline=1\nomnigent_launch_future=unknown'; do
+    if printf '%s\n' "$invalid" | bash "$OMNI" launch-fields > "$TMP_ROOT/fields" 2> "$TMP_ROOT/fields-error"; then
+      fail 'malformed remote launch fields were accepted'
+    fi
+    [ ! -s "$TMP_ROOT/fields" ] || fail 'rejected launch fields produced a partial route'
+  done
+  for _ in $(seq 1 100); do grep -q '^omnigent_launch_error=' "$meta" && break; sleep 0.1; done
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "failed" and .reason == "launch-ended-unconfirmed"' "$TMP_ROOT/result" >/dev/null \
+    || fail 'ended launch was not reported failed'
+  # A fresh generation cannot inherit the previous failure or acknowledgement.
+  gen=s$now.2.2
+  printf 'harness=codex\nkind=scout\nworktree=%s\nomnigent=on\nspawn_gen=%s\nomnigent_launch_deadline=%s\n' \
+    "$TMP_ROOT/worktree" "$gen" "$((now + 360))" > "$meta"
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "launch-pending"' "$TMP_ROOT/result" >/dev/null || fail 'submission was reported started'
+  FM_HOME="$HOME" bash "$ROOT/bin/fm-crew-state.sh" worker > "$TMP_ROOT/crew"
+  grep -q 'source: omnigent.*launch-pending' "$TMP_ROOT/crew" || fail 'supervisor hid pending launch'
+  if bash "$OMNI" ack-launch "$meta" old.gen; then fail 'stale acknowledgement accepted'; fi
+  bash "$OMNI" ack-launch "$meta" "$gen"
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "launch-pending"' "$TMP_ROOT/result" >/dev/null || fail 'ack without verified session reported started'
+  printf 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nomnigent_server=http://127.0.0.1:6767\n' >> "$meta"
+  printf 'omnigent_launch_verified_at=%s\n' "$now" >> "$meta"
+  readiness > "$TMP_ROOT/result"
+  jq -e --arg gen "$gen" '.outcome == "started" and .generation == $gen' "$TMP_ROOT/result" >/dev/null \
+    || fail 'verified session plus brief acknowledgement did not report started'
+  bash "$OMNI" ack-launch "$meta" "$gen"
+  printf 'omnigent_retired_gen=%s\n' "$gen" >> "$meta"
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "started"' "$TMP_ROOT/result" >/dev/null || fail 'retirement rewrote successful launch history'
+  if bash "$OMNI" ack-launch "$meta" "$gen"; then fail 'retired acknowledgement accepted'; fi
+  sed '/^omnigent_retired_gen=/d' "$meta" > "$TMP_ROOT/meta"
+  mv "$TMP_ROOT/meta" "$meta"
+  # Recording an identity after the deadline cannot turn failure into started.
+  sed 's/^omnigent_launch_verified_at=.*/omnigent_launch_verified_at=9999999999/; s/^omnigent_launch_deadline=.*/omnigent_launch_deadline=1/' \
+    "$meta" > "$TMP_ROOT/meta"
+  mv "$TMP_ROOT/meta" "$meta"
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "failed" and .reason == "readiness-timeout"' "$TMP_ROOT/result" >/dev/null \
+    || fail 'late identity verification revived expired readiness'
+  pass 'launch readiness requires this generation and both identity and brief consumption'
+
+  sed '/^omnigent_launch_ack=/d; s/^omnigent_launch_deadline=.*/omnigent_launch_deadline=1/' "$meta" > "$TMP_ROOT/meta"
+  mv "$TMP_ROOT/meta" "$meta"
+  readiness > "$TMP_ROOT/result"
+  jq -e '.outcome == "failed" and .reason == "readiness-timeout" and .session == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' \
+    "$TMP_ROOT/result" >/dev/null || fail 'timeout hid failed readiness or its retained session'
+  FM_HOME="$HOME" bash "$ROOT/bin/fm-crew-state.sh" worker > "$TMP_ROOT/crew"
+  grep -q '^state: failed.*source: omnigent.*readiness-timeout' "$TMP_ROOT/crew" || fail 'supervisor hid launch failure'
+  if bash "$OMNI" ack-launch "$meta" "$gen"; then fail 'late acknowledgement accepted'; fi
+  pass 'unconfirmed launch fails within its budget without discarding its session'
+  )
+}
+case "${1:-}" in
+  ''|--launch) launch_checks ;;
+esac
+[ "${1:-}" != --launch ] || exit 0
 retirement_checks() (
   . "$ROOT/bin/fm-backend.sh"
   export FM_HOME="$TMP_ROOT/retirement" FM_STATE_OVERRIDE="$TMP_ROOT/retirement/state"
@@ -267,7 +414,11 @@ retirement_checks() (
     binding "bound.$n"
     if OMNI_ARCHIVE_MODE=http-error "$OMNI" archive "$meta" >/dev/null 2>&1; then fail 'archive failure accepted'; fi
   done
-  "$OMNI" reconcile-retirements "$FM_STATE_OVERRIDE" 30
+  # Isolate the count bound from wall-clock expiry. Unsetting Bash's SECONDS
+  # removes its clock behavior; BASH_ENV applies only to this invocation and
+  # its children. The deadline assertions above keep the real clock.
+  printf '%s\n' 'unset SECONDS' 'SECONDS=0' > "$TMP_ROOT/count-clock.sh"
+  BASH_ENV="$TMP_ROOT/count-clock.sh" "$OMNI" reconcile-retirements "$FM_STATE_OVERRIDE" 30
   [ "$(count)" = 1 ] || fail 'sweep did not stop at twenty receipts'
   "$OMNI" reconcile-retirements "$FM_STATE_OVERRIDE" 10
   [ "$(count)" = 0 ] || fail 'next sweep did not finish remainder'
@@ -660,7 +811,7 @@ for title_mode in http-error wrong-id wrong-harness old-session wrong-title inva
     [ ! -f "$TMP_ROOT/serve/title.json" ] || fail "$title_mode renamed an unverified session"
   fi
 done
-for record_mode in missing wrong-server malformed; do
+for record_mode in missing wrong-server malformed early-wrong-server; do
   reset_title
   OMNI_RECORD_MODE=$record_mode "$OMNI" start codex 2> "$TMP_ROOT/title-error"
   for _ in $(seq 1 80); do
@@ -981,7 +1132,7 @@ execute_launch() {
   local launch preamble
   launch=$(cat "$launch_log")
   preamble=$(grep '^export ' "$pane_log" || true)
-  env -i HOME="$TMP_ROOT/home" PATH="$spawn_tools:$PATH" TERM=xterm /bin/sh -c "$preamble
+  env -i HOME="$TMP_ROOT/home" PATH="$spawn_tools:$PATH" TERM=xterm OMNI_ACK_LAUNCH="${OMNI_ACK_LAUNCH:-}" /bin/sh -c "$preamble
 $launch"
 }
 if [ "${1:-}" != --claude-accounts ]; then
@@ -991,9 +1142,12 @@ for kind in ship scout; do
   args=(--mode no-mistakes --yolo off)
   [ "$kind" != scout ] || args=(--scout)
   FM_OMNIGENT=on spawn "$id" "$spawn_project" "${args[@]}" --harness codex --model gpt-5.4 --effort high > "$TMP_ROOT/output" 2>&1 || fail "wrapped $kind spawn: $(cat "$TMP_ROOT/output")"
+  grep -q "^launch-pending $id " "$TMP_ROOT/output" || fail "$kind submission claimed a started worker"
+  "$OMNI" launch-status "$spawn_home/state/$id.meta" > "$TMP_ROOT/readiness.json"
+  jq -e '.outcome == "launch-pending"' "$TMP_ROOT/readiness.json" >/dev/null || fail "$kind submission lost pending readiness"
   : > "$TMP_ROOT/serve/agent-kit.log"
   : > "$TMP_ROOT/serve/runtime/bin/help.log"
-  execute_launch
+  OMNI_ACK_LAUNCH=1 execute_launch
   [ ! -s "$TMP_ROOT/serve/agent-kit.log" ] || fail "$kind pane repeated status/readiness"
   [ ! -s "$TMP_ROOT/serve/runtime/bin/help.log" ] || fail "$kind pane repeated capability probing"
   wait_title
@@ -1004,6 +1158,8 @@ for kind in ship scout; do
     .environment.FM_OMNIGENT == "on" and .environment.COMPACT_ADVISER_DISABLE == "1"' "$OMNI_RESULT" >/dev/null || fail "$kind lost dispatch, turn-end notification, or session propagation"
   grep -qx 'omnigent=on' "$spawn_home/state/$id.meta" || fail "$kind metadata lost wrapping"
   grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$spawn_home/state/$id.meta" || fail "$kind did not record its session"
+  "$OMNI" launch-status "$spawn_home/state/$id.meta" > "$TMP_ROOT/readiness.json"
+  jq -e '.outcome == "started"' "$TMP_ROOT/readiness.json" >/dev/null || fail "$kind delivered receipt did not confirm start"
   expected_home=$(printf '%s' "$(cd "$spawn_home" && pwd -P)" | shasum -a 256 | awk '{print $1}')
   jq -e --arg home "$expected_home" --arg task "$id" '.labels["firstmate.home"] == $home and .labels["firstmate.task"] == $task' \
     "$TMP_ROOT/serve/title.json" >/dev/null || fail "$kind session lacks its home and task labels"
@@ -1020,10 +1176,12 @@ printf '%s\n' 'projects/' 'state/' 'data/' 'config/' '.no-mistakes/' > "$sm/.git
 git -C "$sm" init -q -b main
 FM_OMNIGENT=on spawn omni-sm "$sm" --secondmate > "$TMP_ROOT/output" 2>&1 || fail "secondmate spawn: $(cat "$TMP_ROOT/output")"
 : > "$TMP_ROOT/serve/agent-kit.log"
-execute_launch
+OMNI_ACK_LAUNCH=1 execute_launch
 [ "$(wc -l < "$TMP_ROOT/serve/agent-kit.log" | tr -d ' ')" = 2 ] || fail 'secondmate pane skipped its independent preflight'
 wait_title
 jq -e '.title == "secondmate · firstmate"' "$TMP_ROOT/serve/title.json" >/dev/null || fail 'spawned secondmate title lost its isolated primary identity'
+"$OMNI" launch-status "$spawn_home/state/omni-sm.meta" | jq -e '.outcome == "started"' >/dev/null \
+  || fail 'secondmate charter copy lost the launch receipt'
 jq -e --arg home "$sm" '.environment.FM_HOME == $home and .environment.FM_OMNIGENT == "on" and
   .environment.FM_ROOT_OVERRIDE == "" and (.argv | index("hooks")) == null' "$OMNI_RESULT" >/dev/null || fail 'secondmate lost its home, inherited mode, or primary hooks'
 # This is the mode the child spawn resolves, with no native marker or parent env.
@@ -1121,8 +1279,10 @@ for lane in guidex home; do
     USER=fixture-user LOGNAME=fixture-user spawn "$id" "$project" "${args[@]}" --harness claude --model sonnet > "$TMP_ROOT/error" 2>&1 || fail "automatic Omnigent $lane $kind refused: $(cat "$TMP_ROOT/error")"
     [ "$(grep -cx 'observe serve status --json' "$TMP_ROOT/serve/agent-kit.log")" = 1 ] \
       || fail "$lane $kind spawn did not run exactly one spawn-side preflight"
-    execute_launch
+    OMNI_ACK_LAUNCH=1 execute_launch
     wait_title
+    "$OMNI" launch-status "$spawn_home/state/$id.meta" | jq -e '.outcome == "started"' >/dev/null \
+      || fail "Claude $lane $kind record-backed brief lost the launch receipt"
     if [ -n "$expected_root" ]; then
       jq -e --arg root "$expected_root" '.environment.CLAUDE_CONFIG_DIR == $root' "$OMNI_RESULT" >/dev/null || fail "$lane $kind lost the exact selected account at the daemon boundary"
     else

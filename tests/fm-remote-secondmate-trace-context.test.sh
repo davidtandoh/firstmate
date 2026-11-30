@@ -9,6 +9,7 @@
 # entrypoint -> fm-remote-secondmate-control -> the remote host's own fm-spawn -
 # against a fake herdr CLI, so the carrier the remote pane receives is observable.
 # See docs/verification/trace-context.md for the maintained coverage inventory.
+# --readiness runs only the wrapped remote submission/readiness contract.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -164,10 +165,68 @@ remote_launch_snapshot() {
 meta_traceparent() { sed -n 's/^traceparent=//p' "$1"; }
 
 # Provision and register the remote route from the captain-facing primary.
+MATE_ID=ios
+[ "${1:-}" != --readiness ] || MATE_ID="readiness-${BASHPID:-$$}"
 FM_SECONDMATE_CHARTER='Own iOS delivery on the build Mac.' \
   FM_SECONDMATE_SCOPE='iOS implementation and Xcode validation' \
-  remote_env "$ROOT/bin/fm-remote-home-seed.sh" ios remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" --no-projects >/dev/null \
+  remote_env "$ROOT/bin/fm-remote-home-seed.sh" "$MATE_ID" remote-mac "$REMOTE_ROOT" "$REMOTE_HOME" --no-projects >/dev/null \
   || fail "remote seed did not provision the traced route"
+
+if [ "${1:-}" = --readiness ]; then
+  . "$ROOT/tests/omnigent-fixture.sh"
+  fm_test_omnigent_service "$TMP_ROOT/remote-serve" "$REMOTE_ROOT/bin"
+  mkdir -p "$TMP_ROOT/remote-serve/config"
+  printf '{"host":{"host_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}\n' > "$TMP_ROOT/remote-serve/config/config.yaml"
+  ln -s "$TMP_ROOT/remote-serve/runtime/bin/omnigent" "$REMOTE_ROOT/bin/omnigent"
+  FM_HOME="$PARENT" fm_test_omnigent_remote_upgrade_window
+  FM_HOME="$REMOTE_HOME" fm_test_omnigent_remote_upgrade_window
+  FM_HOME="$REMOTE_ROOT" fm_test_omnigent_remote_upgrade_window
+  python3 - "$PARENT/data/secondmates.md" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace('; scope:', '; omnigent-server: https://omnigent.example.ts.net; omnigent-host: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; scope:', 1))
+PY
+  freeze_parent_session
+  OMNIGENT=1 remote_env "$ROOT/bin/fm-spawn.sh" "$MATE_ID" --secondmate > "$TMP_ROOT/readiness-spawn.out" 2>&1 \
+    || fail "wrapped remote submission failed: $(cat "$TMP_ROOT/readiness-spawn.out")"
+  grep -q "^launch-pending $MATE_ID " "$TMP_ROOT/readiness-spawn.out" || fail 'remote submission claimed spawned'
+  parent_meta="$PARENT/state/$MATE_ID.meta"
+  host_meta="$REMOTE_HOME/state/parent-route/$MATE_ID.meta"
+  gen=$(sed -n 's/^spawn_gen=//p' "$parent_meta")
+  [ -n "$gen" ] && [ "$gen" = "$(sed -n 's/^spawn_gen=//p' "$host_meta")" ] || fail 'parent lost remote launch generation'
+  grep -q '^omnigent_launch_deadline=' "$parent_meta" || fail 'parent lost remote readiness deadline'
+  OMNIGENT=1 remote_env "$ROOT/bin/fm-crew-state.sh" "$MATE_ID" > "$TMP_ROOT/crew.out"
+  grep -q 'source: omnigent.*launch-pending' "$TMP_ROOT/crew.out" || fail 'remote crew state hid launch-pending'
+  remote_staged_launch > "$TMP_ROOT/remote-launch.sh"
+  env -i HOME="$TMP_ROOT/pane-home" PATH="$REMOTE_ROOT/bin:$PATH" OMNI_ACK_LAUNCH=1 \
+    OMNI_SESSION_HOST=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /bin/sh "$TMP_ROOT/remote-launch.sh" \
+    || fail 'remote worker did not consume its delivered launch receipt'
+  remote_env "$ROOT/bin/fm-on.sh" "$MATE_ID" fm-remote-secondmate-control.sh readiness "$MATE_ID" "$gen" > "$TMP_ROOT/ready.json"
+  jq -e '.outcome == "started"' "$TMP_ROOT/ready.json" >/dev/null || fail 'remote readiness did not confirm started'
+  if remote_env "$ROOT/bin/fm-on.sh" "$MATE_ID" fm-remote-secondmate-control.sh readiness "$MATE_ID" stale.gen > "$TMP_ROOT/stale.out" 2>&1; then
+    fail 'remote readiness accepted a superseded generation'
+  fi
+  sed '/^omnigent_launch_ack=/d; s/^omnigent_launch_deadline=.*/omnigent_launch_deadline=1/' "$host_meta" > "$TMP_ROOT/expired.meta"
+  mv "$TMP_ROOT/expired.meta" "$host_meta"
+  OMNIGENT=1 remote_env "$ROOT/bin/fm-crew-state.sh" "$MATE_ID" > "$TMP_ROOT/crew.out"
+  grep -q '^state: failed.*source: omnigent.*readiness-timeout' "$TMP_ROOT/crew.out" || fail 'remote crew state hid expired readiness'
+  # Exercise the parent refresh without repeating unrelated native stop/recovery
+  # cases. This owned SSH boundary returns the host-confirmed replacement route.
+  route_deadline=$(($(date +%s) + 360))
+  cat > "$FAKEBIN/fake-ssh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' 'schema=fm-remote-secondmate-control.v1' 'harness=codex' 'model=' 'effort=' 'omnigent=on' 'spawn_gen=replacement.2' 'omnigent_launch_deadline=$route_deadline'
+SH
+  printf 'omnigent_launch_ack=%s\nomnigent_launch_error=identity-timeout\nomnigent_launch_verified_at=1\n' "$gen" >> "$parent_meta"
+  OMNIGENT=1 remote_env "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$MATE_ID" codex - - > "$TMP_ROOT/relaunch.out" 2>&1 \
+    || fail "parent route refresh failed: $(cat "$TMP_ROOT/relaunch.out")"
+  grep -qx 'spawn_gen=replacement.2' "$parent_meta" || fail 'parent relaunch kept its old generation'
+  grep -qx "omnigent_launch_deadline=$route_deadline" "$parent_meta" || fail 'parent relaunch kept its old deadline'
+  ! grep -Eq '^omnigent_launch_(ack|error|verified_at)=' "$parent_meta" || fail 'parent relaunch inherited old readiness evidence'
+  pass 'remote wrapped submission, receipt, expiry and generation checks share the host readiness contract'
+  exit 0
+fi
 
 # --- disabled: the remote route must stay byte-identically untraced ----------
 freeze_parent_session

@@ -3703,7 +3703,7 @@ Retirement removes the remote home, and with it the route state that holds the b
 
 ## Omnigent wrapper process boundary
 
-The [Omnigent verification record](omnigent.md) owns wrapper attribution, composer-footer evidence, native control and trace-export evidence, remaining live boundaries, and the live guard refresh command.
+The [Omnigent verification record](omnigent.md) owns launch readiness, wrapper attribution, composer-footer evidence, native control and trace-export evidence, remaining live boundaries, and the live guard refresh command.
 
 ## Busy inbox escalation
 

@@ -445,6 +445,8 @@ The primary then takes these steps:
 3. It transfers the inherited-material allowlist.
 4. It asks the remote host to launch on that backend.
 
+Wrapped routes follow the shared [launch readiness contract](omnigent.md#launch-readiness); submission alone does not confirm a worker start.
+
 A new route defaults to Herdr; pass `--backend rex` to select Rex.
 Without an explicit backend, a later launch or liveness recovery preserves the parent's recorded `remote_backend`; legacy records without that field use Herdr.
 An existing endpoint on a different backend is refused rather than migrated.
