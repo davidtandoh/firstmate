@@ -80,8 +80,8 @@
 # limited to 128 KiB of JSON. FM_TEST_OMNIGENT_NAMING_BUDGET (6-170, only with
 # FM_TEST_SEAM=1) shortens the budget for tests.
 # A spawn-bound naming failure appends one omnigent-unnamed: event to the task's
-# status log. When the identity GET never answered, the launch's own stderr
-# session is kept as omnigent_unnamed=<session> <server> <wrapper> <launch
+# status log. If GET never answers or the expected host is absent, the launch's
+# own stderr session is kept as omnigent_unnamed=<session> <server> <wrapper> <launch
 # epoch> <host or -> in the task record, under the record lock and generation
 # check; archive then GETs that session and archives it only when it reports the
 # same id, wrapper, host, a creation time at or after the launch and an offline

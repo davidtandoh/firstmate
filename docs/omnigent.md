@@ -113,7 +113,7 @@ A relaunch drops the previous binding and unnamed fallback from the replacement 
 Cleanup and relaunch persist retirement intent, prove the old worker stopped, then attempt to archive its exact recorded session before closing the endpoint, releasing its worktree lease, or launching a replacement.
 Forced secondmate cleanup does the same for each local descendant before removing its record, and automatic local secondmate recovery captures the handoff before closing the old endpoint.
 Archive is a `PATCH` of `{"archived": true}` for the exact session identified by the binding or verified fallback.
-If the identity read never answered, the launcher keeps this invocation's own session as `omnigent_unnamed` in the task record instead of a binding.
+An unanswered identity read or an absent expected host preserves the unverified fallback described above.
 Archive then reads that session and archives it only when the server reports the same session id, wrapper, and host, a creation time at or after the launch, and an offline runner.
 A session whose identity read refuted the launch is never kept, and an unnamed session is never used for supervision probes.
 The launch's own stderr record is the fallback source rather than a search of the server's session list, because an unnamed session has no Firstmate labels that could prove its home.
