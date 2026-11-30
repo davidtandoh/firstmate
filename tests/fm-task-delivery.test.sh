@@ -12,7 +12,13 @@
 # Every spawn case here stops before any endpoint exists: the delivery checks run
 # ahead of backend creation, and a fake `tmux` that exits non-zero backstops the
 # cases that are meant to get past them, so no window or worktree is ever created.
+# Run with --worker-delivery for focused worker brief and delivery-contract checks.
 set -u
+
+case "$#:${1:-}" in
+  0:|1:--worker-delivery) ;;
+  *) printf 'usage: %s [--worker-delivery]\n' "$0" >&2; exit 2 ;;
+esac
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -1964,6 +1970,18 @@ test_forge_gerrit_direct_pr_publishes_one_change() {
   assert_contains "$out" "cannot ship mode=local-only" "the local-only refusal did not name the mode"
   pass "forge=gerrit: direct-PR publishes one squashed change and a stack is refused with its reason"
 }
+
+if [ "${1:-}" = --worker-delivery ]; then
+  fm_test_run \
+    test_ship_spawn_requires_a_valid_delivery_contract \
+    test_scout_and_secondmate_refuse_delivery_flags \
+    test_spawn_refuses_a_brief_mode_mismatch \
+    test_promote_requires_and_records_the_delivery_contract \
+    test_promotion_delivers_the_real_definition_of_done \
+    test_authorized_intent_keeps_words_without_composed_address \
+    test_spawn_refreshes_legacy_worker_roles
+  exit 0
+fi
 
 test_authorized_intent_keeps_words_without_composed_address
 test_spawn_refreshes_legacy_worker_roles
