@@ -16,7 +16,7 @@ FM_HOME=${FM_HOME:-${FM_ROOT_OVERRIDE:-$SCRIPT_DIR/..}}
 CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
-selected= problems=0 json=0
+selected='' problems=0 json=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --account) [ "$#" -ge 2 ] || exit 2; selected=$2; [ -n "$selected" ] || exit 2; shift ;;
