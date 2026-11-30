@@ -1945,6 +1945,18 @@ An unpinned secondmate does not default to `ordinary`, because the list makes ev
 Other runners ignore the list, and `--account` refuses for them.
 Like the single pin, the list is not inherited into secondmate homes.
 
+To avoid a worker pausing at a folder trust prompt, open Claude Code interactively in the Firstmate home with that account and accept the folder trust, then `/exit`.
+Session-start bootstrap checks the ordinary account, declared directories, automatic and ambient selectors, the home-wide pin, and per-secondmate Claude pins without changing their trust records.
+An untrusted or unreadable record produces an actionable diagnostic with the exact account command.
+A canonical Claude spawn, or a raw launch with a pinned account, emits one warning when its selected account's trust for the launching Firstmate home is untrusted or unknown.
+The warning includes the exact account command and does not block launching.
+Unpinned raw commands are not parsed for account selection.
+Claude needs this separate home consent because workers receive channel directories through `--add-dir` outside their task worktree.
+The existing launch-directory trust registration does not establish that consent.
+Each secondmate home checks its own worker accounts, while a local secondmate's pin must also trust the parent home that supplies its inbox.
+Remote doctor reports the same diagnostics on the remote host, including in fix mode, without changing trust or blocking other harnesses.
+[`bin/fm-claude-home-trust.sh`](../bin/fm-claude-home-trust.sh) owns the standalone check and command options; [runtime verification](verification/runtime-backends.md#claude-account-home-trust) owns its live Claude guard.
+
 ### Per-secondmate account pins
 
 To choose an account for one local secondmate's own agent, create `config/secondmate-accounts/<id>/claude-account` or `config/secondmate-accounts/<id>/pi-account` in the primary home.
@@ -2561,7 +2573,7 @@ Required tools come in two parts: a universal toolchain every home needs regardl
 Every home requires:
 
 - node and git.
-- `python3` (Python 3.9 or newer) for task scratch declarations and retention lifecycle commands.
+- `python3` (Python 3.9 or newer) for task scratch declarations, retention lifecycle commands, and Claude home-trust readiness.
 - gh, with GitHub authentication through `gh auth login`.
 - no-mistakes v1.46.0 or newer.
 - Compatible gh-axi.

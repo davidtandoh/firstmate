@@ -459,6 +459,9 @@ expect_code 1 "$DOCTOR_RC" "a host without any session backend was reported read
 assert_contains "$DOCTOR_OUT" 'check backend=human:' "a missing backend CLI was not tagged as a human gap"
 assert_contains "$DOCTOR_OUT" 'action: backend:' "a missing backend CLI came with no operator action"
 assert_contains "$DOCTOR_OUT" 'required backend=MISSING' "the unresolved backend slot was not reported missing"
+assert_contains "$DOCTOR_OUT" 'CLAUDE_HOME_TRUST: untrusted account=ordinary' 'remote doctor checks the remote account store'
+assert_contains "$DOCTOR_OUT" "home=$CASE_PROJECT_HOME" 'remote doctor checks the routed remote home'
+assert_absent "$CASE_HOME/.claude.json" 'remote doctor must not establish folder trust'
 assert_not_contains "$DOCTOR_OUT" 'check herdr-server=' "a backend-less host still ran backend-specific server checks"
 doctor --fix
 expect_code 1 "$DOCTOR_RC" "--fix reported a host without any session backend as ready"

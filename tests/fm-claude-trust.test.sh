@@ -615,7 +615,7 @@ test_refused_spawn_leaves_no_task_state() {
     fm_test_run_spawn "$home" "$wt" "$fakebin" "$id" "$proj" claude \
     --mode no-mistakes --yolo off)
   expect_code 1 $? "a spawn whose trust registration is refused must fail: $out"
-  assert_contains "$out" "workspace trust" "the spawn did not report the trust refusal"
+  assert_contains "$out" "CLAUDE_HOME_TRUST: unknown" "the spawn did not report the trust refusal"
   [ ! -e "$home/state/$id.busy-state" ] \
     || fail "a refused spawn stranded a busy record nothing can clear"
   [ ! -e "$home/state/$id.busy-gen" ] \
@@ -833,7 +833,7 @@ test_secondmate_spawn_fails_closed_when_home_trust_cannot_be_recorded() {
   ln -s /etc/passwd "$case_dir/claude-config/.claude.json"
   out=$(spawn_secondmate_claude "$case_dir" "$home" failclosed-n1)
   expect_code 1 $? "a secondmate spawn whose trust registration is refused must fail: $out"
-  assert_contains "$out" "workspace trust" "the spawn did not report the trust refusal"
+  assert_contains "$out" "CLAUDE_HOME_TRUST: unknown" "the spawn did not report the trust refusal"
   assert_absent "$case_dir/launch.log" "a secondmate was launched into a home whose trust could not be recorded"
   pass "fm-spawn.sh: a claude secondmate spawn refuses when home trust cannot be recorded"
 }
