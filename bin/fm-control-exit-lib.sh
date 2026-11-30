@@ -12,7 +12,15 @@ agent_state() {
   local -a native_command
   state=$(fm_backend_agent_state "$BACKEND" "$T")
   if [ "${VERIFY_OMNIGENT_STOP:-0}" = 1 ] && [ "$(fm_meta_get "$META" omnigent)" = on ]; then
-    if [ "$state" = dead ] && [ "${OMNIGENT_EXIT_DELIVERED:-0}" = 1 ]; then
+    # A wrapper can close its terminal when it exits. A missing endpoint
+    # needs the recorded attach identity as well as native-stop confirmation;
+    # an unrelated tmux socket cannot establish endpoint absence by itself.
+    if [ "${OMNIGENT_EXIT_DELIVERED:-0}" = 1 ] && {
+      [ "$state" = dead ] || {
+        [ "$state" = missing ] && [ "${OMNIGENT_NATIVE_STOP:-0}" = 1 ] &&
+          [ -n "$(fm_meta_get "$META" omnigent_attach_pid)" ]
+      }
+    }; then
       native_command=(bash "$SCRIPT_DIR/fm-omnigent.sh" _confirm-exit "$META"
         "$OMNIGENT_EXIT_SESSION" "$OMNIGENT_EXIT_SERVER" "$OMNIGENT_EXIT_GEN")
       [ "${OMNIGENT_NATIVE_STOP:-0}" != 1 ] || native_command+=(native-stop)

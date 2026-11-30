@@ -86,6 +86,9 @@ case "${1:-}" in
       case "$payload" in
         /exit|/quit)
           printf 'zsh' > "$D/command"
+          if [ "${FM_FAKE_EXIT_CLOSE_ENDPOINT:-0}" = 1 ]; then
+            : > "$D/server-dead"
+          fi
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
         *'encode launch-brief'* | *'Firstmate operational input waiting: read'*)
@@ -4018,6 +4021,47 @@ assert_task_preserved() {  # <case-dir> <id> <what>
   [ "$(meta_field "$1" "$2" spawn_gen)" = s1.1.1 ] || fail "$3 replaced the native owner"
 }
 
+test_omnigent_stop_proof_after_endpoint_closes() {
+  local dir out rc mode pid started id=stop-closed session=abababababababababababababababab
+  for mode in ended alive no-identity; do
+    dir=$(new_case "stop-closed-$mode" "$id")
+    add_ship_task "$dir" "$id" codex
+    wrapped_codex_task "$dir" "$id" "$session"
+    if [ "$mode" != no-identity ]; then
+      sleep 30 &
+      pid=$!
+      started=$( . "$ROOT/bin/fm-wake-lib.sh"; fm_pid_start_time "$pid" )
+      printf 'omnigent_attach_pid=%s\nomnigent_attach_start=%s\n' "$pid" "$started" >> "$dir/home/state/$id.meta"
+      if [ "$mode" = ended ]; then
+        kill "$pid"
+        wait "$pid" 2>/dev/null || true
+      fi
+    fi
+    rc=0
+    out=$(FM_FAKE_EXIT_CLOSE_ENDPOINT=1 wrapped_codex_exit "$dir" "$id") || rc=$?
+    if [ "$mode" = alive ]; then
+      kill "$pid"
+      wait "$pid" 2>/dev/null || true
+    fi
+    assert_present "$dir/fake/server-dead" 'exit did not remove the attach endpoint'
+    if [ "$mode" = ended ]; then
+      expect_code 0 "$rc" "native stop must survive a closed endpoint"$'\n'"$out"
+      assert_contains "$out" "stopped $id" 'closed-endpoint exit did not report stopped'
+      jq -e '.completed == true' "$dir/home/state/omnigent-retirements/$id.stop" >/dev/null \
+        || fail 'closed-endpoint exit did not complete saved stop proof'
+      out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+        OMNI_SESSION_STATE=native-active-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" \
+        bash "$ROOT/bin/fm-omnigent.sh" probe --fresh "$dir/home/state/$id.meta")
+      [ "$out" = dead ] || fail 'later probe rejected the closed-endpoint stop proof'
+    else
+      [ "$rc" -ne 0 ] || fail "$mode attach identity falsely proved a closed endpoint stopped"
+      jq -e '.completed == false' "$dir/home/state/omnigent-retirements/$id.stop" >/dev/null \
+        || fail "$mode attach identity completed unsafe stop proof"
+    fi
+  done
+  pass 'a closed endpoint completes native stop proof only with an ended attach process'
+}
+
 test_omnigent_stop_proof_survives_into_cleanup() {
   local dir out rc archive_mode id=stop-clean session=abababababababababababababababab
   for archive_mode in ok http-error; do
@@ -4253,7 +4297,13 @@ if [ "${1:-}" = --stop-budget ]; then
   exit 0
 fi
 
+if [ "${1:-}" = --closed-endpoint-stop ]; then
+  test_omnigent_stop_proof_after_endpoint_closes
+  exit 0
+fi
+
 if [ "${1:-}" = --stop-proof ]; then
+  test_omnigent_stop_proof_after_endpoint_closes
   test_omnigent_stop_proof_survives_into_cleanup
   test_omnigent_stop_proof_survives_into_relaunch
   test_omnigent_stop_proof_refusals_preserve_the_task
@@ -4380,6 +4430,7 @@ test_omnigent_codex_detach_stops_native
 test_omnigent_codex_stop_rejects_foreign_binding
 test_omnigent_direct_relaunch_stops_attach || exit 1
 test_omnigent_stop_budget
+test_omnigent_stop_proof_after_endpoint_closes
 test_omnigent_stop_proof_survives_into_cleanup
 test_omnigent_stop_proof_survives_into_relaunch
 test_omnigent_stop_proof_refusals_preserve_the_task

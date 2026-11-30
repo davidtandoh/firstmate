@@ -137,8 +137,9 @@
 # event only after a fresh matching Codex session read that names its runner,
 # under the snapshot lock, then saves that runner in the task's stop receipt.
 # _confirm-exit accepts an optional native-stop argument from that caller. It
-# then requires that saved acknowledgement, the same runner offline and a fresh
-# idle session read, and completes the receipt before printing dead. A receipt
+# then requires that saved acknowledgement, an ended recorded attach process,
+# the same runner offline and a fresh idle session read, and completes the
+# receipt before printing dead. A receipt
 # that cannot be saved leaves the stop unconfirmed.
 # probe --fresh also prints dead for a session that still exists, or for a
 # record without one, in exactly two cases:
@@ -1038,6 +1039,8 @@ confirm_exit() (
   exit_binding_matches "$meta" "$expected_session" "$expected_server" "$expected_gen" || { echo unknown; return; }
   if [ "$native_stop" = native-stop ]; then
     runner=$(stop_receipt_runner "$meta") || { echo unknown; return; }
+    process_ended "$(fm_meta_get "$meta" omnigent_attach_pid)" "$(fm_meta_get "$meta" omnigent_attach_start)" \
+      || { echo unknown; return; }
   fi
   body=$(mktemp "${TMPDIR:-/tmp}/fm-omnigent-exit.XXXXXX") || { echo unknown; return; }
   trap 'rm -f -- "$body"; [ -z "$SNAPSHOT_LOCK" ] || fm_lock_release "$SNAPSHOT_LOCK"' EXIT
