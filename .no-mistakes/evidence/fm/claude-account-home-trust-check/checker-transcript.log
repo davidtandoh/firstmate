@@ -1,0 +1,15 @@
+$ fm-claude-home-trust.sh --account /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space [missing]
+CLAUDE_HOME_TRUST: untrusted account='/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space' home=/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/home: trust store is missing; run: cd /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/home && CLAUDE_CONFIG_DIR='/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space' claude ; accept the folder trust, then /exit
+exit=1
+trust store unchanged
+
+$ fm-claude-home-trust.sh --account /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space [trusted]
+CLAUDE_HOME_TRUST: trusted account='/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space' home=/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/home: home trust recorded
+exit=0
+trust store unchanged
+
+$ fm-claude-home-trust.sh --account /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space [malformed]
+CLAUDE_HOME_TRUST: unknown account='/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space' home=/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/home: unexpected trust record; expected projects[home].hasTrustDialogAccepted boolean; run: cd /Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/home && CLAUDE_CONFIG_DIR='/Users/davidtandoh/.no-mistakes/worktrees/e54530c4a65d/01M8MVJD8XBHHXA446VA6AWM80/.trust-check-sa_32d7t/account with space' claude ; accept the folder trust, then /exit
+exit=1
+trust store unchanged
+

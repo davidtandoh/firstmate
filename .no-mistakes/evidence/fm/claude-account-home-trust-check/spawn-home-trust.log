@@ -1,0 +1,3 @@
+ok - an untrusted home warns once and launches without establishing home trust
+ok - an untrusted Claude home does not block other harnesses
+ok - an unpinned home keeps a raw Claude account override

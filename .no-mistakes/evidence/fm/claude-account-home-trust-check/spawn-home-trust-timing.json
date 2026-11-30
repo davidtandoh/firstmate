@@ -1,0 +1,1 @@
+{"command": "bash tests/fm-worker-account.test.sh --home-trust", "duration_ms": 26308, "exit": 0, "gate_skip": false}
