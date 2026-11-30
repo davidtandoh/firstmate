@@ -205,7 +205,8 @@ A fresh probe of a record with no session treats the launch as stopped only when
 - The launcher process named by the receipt has ended.
 
 An absent, unsafe, superseded, or `create-possible` handoff stays unknown, as does a launcher that is still running.
-A later launcher of the same generation rewrites the record before it can create a session, so an earlier receipt cannot hide that session.
+A later launcher of the same generation can retry over a valid `never-attempted` receipt.
+An existing `create-possible` receipt refuses a later launcher before preflight and stays unchanged; the earlier attempt needs the separate owner-stop path.
 Cleanup removes the handoff with the task record.
 The [`bin/fm-omnigent.sh` header](../bin/fm-omnigent.sh) owns the record format.
 

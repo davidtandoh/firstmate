@@ -157,7 +157,11 @@
 # executed rewrites that last line to never-attempted:<boundary>, where the
 # boundary is upgrade-window, preflight or launch-setup. This launch's session
 # handoff replaces the whole record; a record that already carries a session
-# identity is never rewritten. A launch that cannot publish its record refuses.
+# identity is never rewritten. A later launcher refuses an existing
+# create-possible receipt and requires the separate owner-stop path; only its
+# recorded launcher pid and start time may downgrade it before runtime execution.
+# A valid never-attempted receipt allows a clean retry. Unsafe or malformed
+# receipts and launches that cannot publish their record refuse.
 # --dry-run writes none. launch-status reports a never-attempted generation as
 # failed with reason never-attempted.
 set -euo pipefail
@@ -577,6 +581,7 @@ record_session() { # <absolute task meta> <spawn generation>
 # carries a session identity is left alone: that session still needs stop proof.
 launch_attempt() { # <create-possible|never-attempted:<boundary>>
   local attempt=$1 meta=${FM_OMNIGENT_RECORD_META:-} gen=${FM_OMNIGENT_RECORD_GEN:-} dir base
+  local raw mode shape nl=$'\n'
   [[ "$meta" == /*.meta && "$gen" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
   fm_dirname_to dir "$meta"
   fm_basename_to base "$meta"
@@ -586,8 +591,23 @@ launch_attempt() { # <create-possible|never-attempted:<boundary>>
     . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
     pending="$dir/.${base%.meta}.omnigent.$gen.meta"
     if [ -e "$pending" ] || [ -L "$pending" ]; then
-      [ -f "$pending" ] && [ ! -L "$pending" ] || exit 1
-      ! grep -Eq '^omnigent_(session|unnamed)=' "$pending" || exit 0
+      [ -f "$pending" ] && [ ! -L "$pending" ] && [ -O "$pending" ] || exit 1
+      # shellcheck source=bin/fm-pr-lib.sh
+      . "$SCRIPT_DIR/fm-pr-lib.sh"
+      mode=$(fm_pr_file_mode "$pending") || exit 1
+      [ $((8#$mode & 8#077)) -eq 0 ] || exit 1
+      raw=$(LC_ALL=C head -c 1025 "$pending") || exit 1
+      [ "${#raw}" -le 1024 ] || exit 1
+      shape="^spawn_gen=([^$nl]+)${nl}omnigent_launcher_pid=([0-9]+)${nl}omnigent_launcher_start=([^$nl]+)${nl}"
+      shape="${shape}omnigent_launch_attempt=(create-possible|never-attempted:(upgrade-window|preflight|launch-setup))\$"
+      [[ "$raw" =~ $shape ]] && [ "${BASH_REMATCH[1]}" = "$gen" ] && [ "${BASH_REMATCH[2]}" -gt 1 ] || exit 1
+      if [ "${BASH_REMATCH[2]}" != "$LAUNCHER_PID" ] || [ "${BASH_REMATCH[3]}" != "$LAUNCHER_START" ]; then
+        if [ "${BASH_REMATCH[4]}" = create-possible ]; then
+          printf 'error: earlier attempt may have created a session; use the separate owner-stop path\n' >&2
+          exit 1
+        fi
+        [ "$attempt" = create-possible ] || exit 1
+      fi
     fi
     umask 077
     tmp="$pending.${BASHPID:-$$}"

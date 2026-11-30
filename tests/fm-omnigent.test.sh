@@ -441,16 +441,23 @@ never_attempted_checks() {
     restore
     [ "$(fresh)" = dead ] || fail "restoring the receipt after the $1 case failed"
   }
+  retry_refuses() {
+    cp "$handoff" "$TMP_ROOT/retry.receipt"
+    if failed_launch; then fail "$1 allowed a retry"; fi
+    cmp -s "$handoff" "$TMP_ROOT/retry.receipt" || fail "$1 was overwritten by a retry"
+    if grep -q 'invalid preflight handoff' "$TMP_ROOT/never.out"; then fail "$1 reached preflight"; fi
+    [ "$(launches)" = 0 ] || fail "$1 reached the runtime"
+  }
   restore
   record s8.2.2; refuses 'a changed generation' probe-only
   rm -f "$handoff"; refuses 'an absent receipt' probe-only
-  printf 'spawn_gen=%s\n' "$gen" > "$handoff"; refuses 'a truncated receipt'
+  printf 'spawn_gen=%s\n' "$gen" > "$handoff"; retry_refuses 'a truncated receipt'; refuses 'a truncated receipt'
   printf '%s\nomnigent_session=%s\n' "$good" 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c > "$handoff"; refuses 'a receipt beside a session'
   printf '%s\n' "$good" | sed 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=never-attempted:guess/' > "$handoff"; refuses 'an unknown failed boundary'
   printf '%s\n' "$good" | sed 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=create-possible/' > "$handoff"; refuses 'a launch that may have created a session'
   { printf '%s\n' "$good"; head -c 5000 /dev/zero | tr '\0' '#'; printf '\n'; } > "$handoff"; refuses 'an oversized receipt'
-  chmod 640 "$handoff"; refuses 'a group-readable receipt'
-  mv "$handoff" "$TMP_ROOT/elsewhere.handoff"; ln -s "$TMP_ROOT/elsewhere.handoff" "$handoff"; refuses 'a symlinked receipt'
+  chmod 640 "$handoff"; retry_refuses 'a group-readable receipt'; refuses 'a group-readable receipt'
+  mv "$handoff" "$TMP_ROOT/elsewhere.handoff"; ln -s "$TMP_ROOT/elsewhere.handoff" "$handoff"; retry_refuses 'a symlinked receipt'; refuses 'a symlinked receipt'
   printf '%s\n' "$good" | sed "s/^omnigent_launcher_pid=.*/omnigent_launcher_pid=$$/; s/^omnigent_launcher_start=.*/omnigent_launcher_start=$(fm_pid_start_time "$$")/" > "$handoff"
   refuses 'a launcher that is still running'
   printf 'omnigent_unnamed=%s http://127.0.0.1:6767 codex-native-ui 1 -\n' 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c >> "$meta"; refuses 'a late unverified session'
@@ -459,6 +466,9 @@ never_attempted_checks() {
     "$gen" 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c > "$handoff"; refuses 'a late session handoff'
   printf '%s\n' "$good" | sed "s/^omnigent_launcher_pid=.*/omnigent_launcher_pid=$$/" > "$handoff"
   [ "$(fresh)" = dead ] || fail 'an ended launcher whose pid was reused blocked cleanup'
+  printf '%s\n' "$good" | sed "s/^omnigent_launcher_pid=.*/omnigent_launcher_pid=$$/; s/^omnigent_launch_attempt=.*/omnigent_launch_attempt=create-possible/" > "$handoff"
+  retry_refuses 'a reused launcher pid with a different start time'
+  restore
   pass 'a changed generation, absent or unsafe receipt, late session, or live launcher keeps the launch unknown'
 
   # Retirement can race the launch: the launcher then refuses before create.
@@ -478,6 +488,13 @@ never_attempted_checks() {
   [ "$(launches)" = 1 ] || fail 'the runtime was not executed'
   grep -qx 'omnigent_launch_attempt=create-possible' "$handoff" || fail 'a launch that reached the runtime kept a never-attempted receipt'
   [ "$(fresh)" = unknown ] || fail 'a launch that may have created a session was treated as never attempted'
+  cp "$handoff" "$TMP_ROOT/create-possible.receipt"
+  if failed_launch; then fail 'a retry over a possible create succeeded'; fi
+  assert_grep 'earlier attempt may have created a session; use the separate owner-stop path' "$TMP_ROOT/never.out" 'the retry did not explain the required recovery path'
+  if grep -q 'invalid preflight handoff' "$TMP_ROOT/never.out"; then fail 'the refused retry reached preflight'; fi
+  cmp -s "$handoff" "$TMP_ROOT/create-possible.receipt" || fail 'a retry changed the earlier launcher receipt'
+  [ "$(launches)" = 1 ] || fail 'a refused retry reached the runtime'
+  [ "$(fresh)" = unknown ] || fail 'a refused retry erased uncertainty about the first launch'
   for _ in $(seq 1 100); do grep -q '^omnigent_launch_error=' "$meta" && break; sleep 0.1; done
   out=$(close_locked "$meta" worker) && fail "cleanup released a launch that may have created a session: $out"
   bash "$OMNI" launch-status "$meta" > "$TMP_ROOT/never.status"

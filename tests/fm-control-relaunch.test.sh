@@ -4147,7 +4147,7 @@ test_omnigent_stop_proof_on_herdr() {
 }
 
 test_omnigent_never_attempted_launch_is_recoverable() {
-  local dir out rc next handoff id=never-started
+  local dir out rc next handoff expected_launches id=never-started
   for next in teardown relaunch possibly-created; do
     dir=$(new_case "never-$next" "$id")
     add_ship_task "$dir" "$id" claude
@@ -4165,6 +4165,7 @@ test_omnigent_never_attempted_launch_is_recoverable() {
       bash "$ROOT/bin/fm-omnigent.sh" run claude 'brief' 2>&1) || rc=$?
     expect_code 1 "$rc" "a launch without its preflight result must fail"$'\n'"$out"
     assert_present "$handoff" 'the failed launch left no receipt'
+    expected_launches=0
     case "$next" in
       teardown)
         rc=0
@@ -4181,15 +4182,35 @@ test_omnigent_never_attempted_launch_is_recoverable() {
         [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail 'the never-started task was not relaunched'
         [ "$(meta_field "$dir" "$id" spawn_gen)" != s1.1.1 ] || fail 'relaunch kept the failed generation' ;;
       possibly-created)
-        sed -i.bak 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=create-possible/' "$handoff" && rm -f "$handoff.bak"
+        rc=0
+        out=$(PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" FM_HOME="$dir/home" \
+          FM_OMNIGENT_RECORD_META="$dir/home/state/$id.meta" FM_OMNIGENT_RECORD_GEN=s1.1.1 \
+          OMNI_RECORD_MODE=missing OMNI_EXIT=1 \
+          bash "$ROOT/bin/fm-omnigent.sh" run claude 'brief' 2>&1) || rc=$?
+        expect_code 1 "$rc" "a runtime without a session handoff must fail"$'\n'"$out"
+        grep -qx 'omnigent_launch_attempt=create-possible' "$handoff" || fail 'the runtime did not leave possible-create evidence'
+        cp "$handoff" "$dir/first-launch.receipt"
+        rc=0
+        out=$(PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" FM_HOME="$dir/home" \
+          FM_OMNIGENT_RECORD_META="$dir/home/state/$id.meta" FM_OMNIGENT_RECORD_GEN=s1.1.1 \
+          FM_OMNIGENT_PREFLIGHT="$dir/home/state/.$id.omnigent-preflight.s1.1.1.json" \
+          bash "$ROOT/bin/fm-omnigent.sh" run claude 'brief' 2>&1) || rc=$?
+        expect_code 1 "$rc" "a retry over a possible create must refuse"$'\n'"$out"
+        assert_contains "$out" 'earlier attempt may have created a session' 'the retry lost the uncertain owner'
+        cmp -s "$handoff" "$dir/first-launch.receipt" || fail 'the retry changed the first launcher receipt'
+        out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+          bash "$ROOT/bin/fm-omnigent.sh" probe --fresh "$dir/home/state/$id.meta")
+        [ "$out" = unknown ] || fail 'the retry proved false absence'
+        expected_launches=1
         rc=0
         out=$(wrapped_teardown "$dir" "$id") || rc=$?
         [ "$rc" -ne 0 ] || fail "cleanup released a launch that may have created a session: $out"
         assert_contains "$out" 'native owner is unknown' 'a possibly created session lost its refusal'
         assert_task_preserved "$dir" "$id" 'a possibly created session' ;;
     esac
-    jq -se 'all(.[]; .event != "launch" and .method != "POST")' "$dir/serve/requests.jsonl" >/dev/null \
-      || fail "$next contacted the runtime for a launch that never started"
+    jq -se --argjson expected "$expected_launches" \
+      '([.[] | select(.event == "launch")] | length == $expected) and all(.[]; .method != "POST")' "$dir/serve/requests.jsonl" >/dev/null \
+      || fail "$next executed an unexpected runtime launch"
   done
   pass 'a launch that never reached the runtime is cleaned up or relaunched; a possible create is preserved'
 }
