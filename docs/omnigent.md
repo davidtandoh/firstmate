@@ -124,7 +124,7 @@ If stop evidence is unknown, cleanup and relaunch preserve the endpoint, record,
 Before cleanup removes a binding or relaunch replaces it, retirement saves its exact identity in a durable receipt.
 After stop proof, an archive failure warns and does not block cleanup or relaunch; the receipt survives for a later retry.
 Startup and watcher inactive reconciliation retry pending receipts within the existing home budget.
-An unknown stop remains pending and visible, and confirmed archive removes the receipt.
+An unknown stop remains pending and visible, and confirmed archive removes the archive receipt.
 If rolling back this implementation, preserve pending receipts until retry support is restored; never treat a timeout as stop proof.
 The [retirement library header](../bin/fm-omnigent-retirement-lib.sh) owns the receipt format, matching rules, locks, and sweep limits.
 If a dead session retains an attach client, exit signals only the recorded attach process group after checking its process start time and group ownership.
@@ -141,7 +141,7 @@ A successful session read proves reachability without a separate `/health` reque
 An inconclusive session read remains unknown; server health cannot prove native-owner termination.
 Slow or failed reads reduce the refresh rate through bounded backoff.
 The [`bin/fm-omnigent.sh` header](../bin/fm-omnigent.sh) owns expiry, request limits, cache identity, and refresh mechanics.
-Outside an explicit exit attempt, a fresh read reports the native owner stopped in three cases only.
+Outside an explicit exit attempt, a fresh probe reports the native owner stopped in three cases only.
 The exact session is confirmed absent, a [saved stop receipt](#saved-stop-proof) matches a fresh inactive session, or the generation holds a [never-attempted receipt](#launches-that-never-reach-the-runtime).
 Without one of those, a disconnected runner, unreachable server, archived flag, failed turn, absent binding, or inconclusive session response reads as unknown.
 An attach client that stops or disappears does not prove that its native owner stopped.
@@ -155,7 +155,7 @@ The stop verifies the recorded session identity, wrapper, server binding, and ge
 The stop preserves conversation history and must be acknowledged before a fresh idle session with an offline runner can confirm that exit attempt.
 An acknowledgement alone, a still-online runner, an active response, or a failed read cannot confirm the native stop.
 The shared exit implementation in `bin/fm-control-exit-lib.sh` scopes the reachable-idle confirmation to the exit attempt in control, teardown, or relaunch.
-Only the acknowledged Codex native stop is saved for later commands; supervision and independent recovery otherwise continue to require native absence.
+Later commands use the [saved stop proof](#saved-stop-proof) contract below.
 Cached supervision verdicts never authorize that signal.
 
 ### Saved stop proof
@@ -184,10 +184,10 @@ A later fresh probe treats the owner as stopped only when all of these hold:
 - The recorded attach client has ended, or the record names none.
 
 A different generation, session, server, or runner id never matches, so a replacement worker cannot use the receipt of the worker it replaced.
-A runner that is online again reads as alive.
+A runner that is online again cannot use saved stop proof.
 Archive confirmation, archive failure, and the archive retry sweep leave the receipt in place; cleanup removes it with the task record.
 Retirement intent, the archive receipt's own stop field, an idle session, and a shell prompt never become a stop receipt.
-A record with no completed receipt keeps refusing; a disconnected worker of that kind needs Omnigent to stop its owner or prove the owner absent.
+A disconnected worker with no completed receipt needs Omnigent to stop its owner or prove the owner absent.
 Only the Codex wrapper has an acknowledged native stop, so only Codex workers save this proof.
 The [retirement library header](../bin/fm-omnigent-retirement-lib.sh) owns the receipt format.
 
