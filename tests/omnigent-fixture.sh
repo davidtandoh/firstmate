@@ -115,7 +115,10 @@ labels = {'claude': 'claude-code-native-ui', 'codex': 'codex-native-ui',
 session_id = url.split('/v1/sessions/', 1)[-1].split('/')[0]
 session = {'id': session_id, 'labels': {'omnigent.wrapper': labels[harness]},
            'created_at': time.time(), 'title': None, 'status': 'idle',
-           'runner_online': True, 'archived': False}
+           'runner_online': True, 'archived': False,
+           # Omnigent derives one runner id per runner launch; a restarted
+           # runner reports another. OMNI_SESSION_RUNNER selects the incarnation.
+           'runner_id': os.environ.get('OMNI_SESSION_RUNNER', 'runner_token_' + 'f' * 32)}
 if os.environ.get('OMNI_SESSION_HOST'):
     session['host_id'] = os.environ['OMNI_SESSION_HOST']
 if os.environ.get('OMNI_SESSION_HOST_AFTER') and method == 'GET':
@@ -166,6 +169,9 @@ if method == 'POST' and url.endswith('/events'):
         sys.exit(22)
     if stop_mode not in ('no-effect', 'bad-ack'):
         stopped.write_text(json.dumps({'id': session_id}))
+    if stop_mode == 'lost-ack':
+        # The owner stopped, but its acknowledgement never reached the caller.
+        sys.exit(22)
     print(json.dumps({'queued': stop_mode == 'bad-ack'}))
     sys.exit(0)
 if method == 'PATCH' and body.get('archived') is True:

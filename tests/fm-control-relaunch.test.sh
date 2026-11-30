@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fm-control.sh relaunch: the transactional replace-the-agent verb.
 # Run with --claude-accounts for focused Claude account and floor checks.
+# Run with --stop-proof for saved native-stop and never-attempted launch proof.
 #
 # Relaunch is the only control verb that changes durable records, so these
 # tests pin the transaction itself, hermetically (stubbed session provider, no
@@ -3827,7 +3828,7 @@ SPAWN
   expect_code 0 "$rc" "direct relaunch must stop its retained attach client"$'\n'"$out"
   [ -e "$dir/attach-stopped" ] || fail 'direct relaunch did not stop its recorded attach group'
   [ ! -e "$dir/fake/input-before-attach-stop" ] || fail 'replacement input reached a running attach client'
-  assert_contains "$out" "spawned $id" 'direct replacement was not launched'
+  assert_contains "$out" "launch-pending $id" 'direct replacement was not launched'
   pass 'direct relaunch stops a retained attach client before sending replacement input'
 )
 
@@ -3963,6 +3964,236 @@ PYTIME
   pass 'slow native reads cannot multiply the stop wait budget'
 }
 
+# --- saved stop proof: the exit command and its consumer are separate runs ----
+
+# Cleanup needs a validation tool and a worktree pool; the pool stand-in
+# records each lease it is asked to release.
+wrapped_cleanup_stubs() {  # <case-dir>
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$1/fakebin/no-mistakes"
+  cat > "$1/fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_FAKE_DIR/pool-return"
+SH
+  chmod +x "$1/fakebin/no-mistakes" "$1/fakebin/treehouse"
+}
+
+# wrapped_codex_task <case-dir> <id> <session>: a wrapped Codex task whose
+# attach client and native owner are both running.
+wrapped_codex_task() {
+  local dir=$1 id=$2 session=$3
+  printf codex > "$dir/fake/command"
+  printf codex > "$dir/fake/becomes"
+  ( . "$ROOT/tests/omnigent-fixture.sh"; fm_test_omnigent_service "$dir/serve" "$dir/fakebin" )
+  printf '{"argv":["codex"]}\n' > "$dir/serve/result.json"
+  sed -i.bak 's/^harness=.*/harness=codex/' "$dir/home/state/$id.meta" && rm -f "$dir/home/state/$id.meta.bak"
+  printf 'omnigent=on\nspawn_gen=s1.1.1\nomnigent_session=%s\nomnigent_server=http://127.0.0.1:6767\n' \
+    "$session" >> "$dir/home/state/$id.meta"
+  wrapped_cleanup_stubs "$dir"
+}
+
+# The native session answers as running until its exact stop is acknowledged.
+wrapped_codex_exit() {  # <case-dir> <id>
+  OMNI_SESSION_STATE=native-active-exit OMNI_NATIVE_COMMAND_FILE="$1/fake/command" \
+    FM_TEST_CONTROL_EXIT_WAIT=2 run_control "$1" "$2" exit
+}
+
+wrapped_teardown() {  # <case-dir> <id>
+  env -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE \
+    HOME="$1/user-home" FM_HOME="$1/home" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$1/home/state" FM_FAKE_DIR="$1/fake" PATH="$1/fakebin:$PATH" \
+    OMNI_SESSION_STATE=native-active-exit OMNI_NATIVE_COMMAND_FILE="$1/fake/command" \
+    FM_CONTROL_EXIT_WAIT=2 FM_CONTROL_POLL=0.01 \
+    bash "$ROOT/bin/fm-teardown.sh" "$2" --force 2>&1
+}
+
+native_stops() {  # <case-dir>
+  jq -s '[.[] | select(.method == "POST")] | length' "$1/serve/requests.jsonl"
+}
+
+assert_task_preserved() {  # <case-dir> <id> <what>
+  assert_present "$1/home/state/$2.meta" "$3 removed the task record"
+  assert_present "$1/wt/.git" "$3 removed the worktree"
+  assert_absent "$1/fake/pool-return" "$3 released the worktree lease"
+  assert_absent "$1/fake/closed-windows" "$3 closed the endpoint"
+  [ "$(meta_field "$1" "$2" spawn_gen)" = s1.1.1 ] || fail "$3 replaced the native owner"
+}
+
+test_omnigent_stop_proof_survives_into_cleanup() {
+  local dir out rc archive_mode id=stop-clean session=abababababababababababababababab
+  for archive_mode in ok http-error; do
+    dir=$(new_case "stop-clean-$archive_mode" "$id")
+    add_ship_task "$dir" "$id" codex
+    wrapped_codex_task "$dir" "$id" "$session"
+    printf 'kind=scout\n' >> "$dir/home/state/$id.meta"
+    rc=0
+    out=$(wrapped_codex_exit "$dir" "$id") || rc=$?
+    expect_code 0 "$rc" "a wrapped Codex exit must stop its native owner"$'\n'"$out"
+    assert_contains "$out" "stopped $id" 'the exit did not report a stopped agent'
+    rc=0
+    out=$(OMNI_ARCHIVE_MODE="$archive_mode" wrapped_teardown "$dir" "$id") || rc=$?
+    expect_code 0 "$rc" "cleanup after a standalone verified exit must succeed"$'\n'"$out"
+    assert_absent "$dir/home/state/$id.meta" 'the stopped task record survived cleanup'
+    assert_present "$dir/fake/pool-return" 'the stopped owner never released its lease'
+    [ "$(native_stops "$dir")" = 1 ] || fail 'cleanup sent a second native stop'
+    assert_absent "$dir/home/state/omnigent-retirements/$id.stop" 'stop proof outlived its task record'
+    if [ "$archive_mode" = ok ]; then
+      jq -se --arg id "$session" 'length == 1 and .[0].id == $id' "$dir/serve/archived.jsonl" >/dev/null \
+        || fail 'cleanup did not archive the stopped session exactly once'
+    else
+      assert_contains "$out" 'warning: Omnigent archive' 'failed history retirement did not warn'
+    fi
+  done
+  pass 'cleanup in a later command accepts a standalone verified exit, whether or not archive succeeds'
+}
+
+test_omnigent_stop_proof_survives_into_relaunch() {
+  local dir out rc id=stop-relaunch session=abababababababababababababababab
+  dir=$(new_case stop-relaunch "$id")
+  add_ship_task "$dir" "$id" codex
+  wrapped_codex_task "$dir" "$id" "$session"
+  rc=0
+  out=$(wrapped_codex_exit "$dir" "$id") || rc=$?
+  expect_code 0 "$rc" "a wrapped Codex exit must stop its native owner"$'\n'"$out"
+  rc=0
+  out=$(OMNI_SESSION_STATE=native-active-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" \
+    run_control "$dir" "$id" relaunch --note 'continue after a standalone exit') || rc=$?
+  expect_code 0 "$rc" "relaunch after a standalone verified exit must succeed"$'\n'"$out"
+  [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail 'the replacement did not launch'
+  [ "$(journal_field "$dir" "$id" exit_result)" = already-stopped ] || fail 'relaunch stopped an agent that was already stopped'
+  [ "$(native_stops "$dir")" = 1 ] || fail 'relaunch sent a second native stop'
+  [ "$(grep -c '/quit' "$dir/fake/literal")" = 1 ] || fail 'relaunch typed a second exit command'
+  [ "$(meta_field "$dir" "$id" spawn_gen)" != s1.1.1 ] || fail 'relaunch kept the stopped generation'
+  [ -z "$(meta_field "$dir" "$id" omnigent_session)" ] || fail 'the replacement record kept the stopped session'
+  jq -se --arg id "$session" 'length == 1 and .[0].id == $id' "$dir/serve/archived.jsonl" >/dev/null \
+    || fail 'relaunch did not archive the stopped session exactly once'
+  # The receipt names the stopped generation, so the replacement cannot use it.
+  printf 'omnigent_session=%s\nomnigent_server=http://127.0.0.1:6767\n' "$session" >> "$dir/home/state/$id.meta"
+  out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" OMNI_SESSION_STATE=runner-gone \
+    bash "$ROOT/bin/fm-omnigent.sh" probe --fresh "$dir/home/state/$id.meta")
+  [ "$out" = unknown ] || fail 'a newer generation consumed the previous generation stop receipt'
+  pass 'relaunch after a standalone verified exit launches exactly one replacement without a second stop'
+}
+
+test_omnigent_stop_proof_refusals_preserve_the_task() {
+  local dir out rc mode id=stop-refuse session=abababababababababababababababab
+  for mode in lost-ack unsaved runner; do
+    dir=$(new_case "stop-refuse-$mode" "$id")
+    add_ship_task "$dir" "$id" codex
+    wrapped_codex_task "$dir" "$id" "$session"
+    printf 'kind=scout\n' >> "$dir/home/state/$id.meta"
+    rc=0
+    case "$mode" in
+      lost-ack) out=$(OMNI_STOP_MODE=lost-ack wrapped_codex_exit "$dir" "$id") || rc=$? ;;
+      unsaved)
+        mkdir -p "$dir/foreign-store"
+        ln -s "$dir/foreign-store" "$dir/home/state/omnigent-retirements"
+        out=$(wrapped_codex_exit "$dir" "$id") || rc=$? ;;
+      runner) out=$(wrapped_codex_exit "$dir" "$id") || rc=$? ;;
+    esac
+    if [ "$mode" = runner ]; then
+      expect_code 0 "$rc" "a wrapped Codex exit must stop its native owner"$'\n'"$out"
+      rc=0
+      out=$(OMNI_SESSION_RUNNER=runner_token_00000000000000000000000000000000 wrapped_teardown "$dir" "$id") || rc=$?
+    else
+      [ "$rc" -ne 0 ] || fail "$mode reported a stopped agent: $out"
+      assert_contains "$out" unconfirmed "$mode lost the unconfirmed stop outcome"
+      [ "$(native_stops "$dir")" = 1 ] || fail "$mode did not reach the native owner"
+      [ "$mode" != unsaved ] || rm "$dir/home/state/omnigent-retirements"
+      rc=0
+      out=$(wrapped_teardown "$dir" "$id") || rc=$?
+    fi
+    [ "$rc" -ne 0 ] || fail "$mode released an unproven native owner: $out"
+    assert_contains "$out" 'native owner is unknown' "$mode lost the preserved-owner refusal"
+    assert_task_preserved "$dir" "$id" "$mode"
+    assert_absent "$dir/serve/archived.jsonl" "$mode archived an unproven native owner"
+    if [ "$mode" = runner ]; then
+      # The refused cleanup changed nothing the proof depends on: it resumes.
+      rc=0
+      out=$(wrapped_teardown "$dir" "$id") || rc=$?
+      expect_code 0 "$rc" "cleanup must resume once the same stopped runner answers"$'\n'"$out"
+      assert_absent "$dir/home/state/$id.meta" 'resumed cleanup kept the task record'
+      [ "$(native_stops "$dir")" = 1 ] || fail 'resumed cleanup sent a second native stop'
+    fi
+  done
+  pass 'a lost acknowledgement, an unsaved receipt, or another runner preserves the task; a refused cleanup resumes'
+}
+
+test_omnigent_stop_proof_on_herdr() {
+  local dir out rc id=stop-herdr session=abababababababababababababababab
+  herdr_case_or_skip stop-proof-herdr "$id" || {
+    echo "skip - herdr stop proof needs jq (the herdr adapter parses JSON with it)"
+    return 0
+  }
+  dir=$HERDR_CASE_DIR
+  # The server is up and the recorded pane holds no agent: the attach client is
+  # gone while the native session is still owned by its runner.
+  rm -f "$dir/fake/herdr-stopped"
+  wrapped_codex_task "$dir" "$id" "$session"
+  rc=0
+  out=$(FM_TEST_CONTROL_EXIT_WAIT=5 run_control "$dir" "$id" exit) || rc=$?
+  expect_code 0 "$rc" "a detached wrapped Codex exit on herdr must stop its native owner"$'\n'"$out"
+  assert_contains "$out" "stopped $id" 'the herdr exit did not report a stopped agent'
+  out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    bash "$ROOT/bin/fm-omnigent.sh" probe --fresh "$dir/home/state/$id.meta")
+  [ "$out" = dead ] || fail "a later probe on herdr forgot the verified stop: $out"
+  rc=0
+  out=$(run_control "$dir" "$id" relaunch --note 'continue after a standalone exit') || rc=$?
+  expect_code 0 "$rc" "relaunch on herdr after a standalone verified exit must succeed"$'\n'"$out"
+  [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail 'the herdr replacement did not launch'
+  [ "$(native_stops "$dir")" = 1 ] || fail 'the herdr relaunch sent a second native stop'
+  [ "$(meta_field "$dir" "$id" spawn_gen)" != s1.1.1 ] || fail 'the herdr relaunch kept the stopped generation'
+  [ "$(meta_field "$dir" "$id" window)" = 'fmlab:%7' ] || fail 'the herdr relaunch moved the recorded endpoint'
+  pass 'saved stop proof serves a later relaunch on the herdr adapter as it does on tmux'
+}
+
+test_omnigent_never_attempted_launch_is_recoverable() {
+  local dir out rc next handoff id=never-started
+  for next in teardown relaunch possibly-created; do
+    dir=$(new_case "never-$next" "$id")
+    add_ship_task "$dir" "$id" claude
+    # The launch never started an agent: the pane is back at its shell.
+    printf zsh > "$dir/fake/command"
+    ( . "$ROOT/tests/omnigent-fixture.sh"; fm_test_omnigent_service "$dir/serve" "$dir/fakebin" )
+    wrapped_cleanup_stubs "$dir"
+    printf 'kind=scout\nomnigent=on\nspawn_gen=s1.1.1\n' >> "$dir/home/state/$id.meta"
+    handoff="$dir/home/state/.$id.omnigent.s1.1.1.meta"
+    : > "$dir/serve/requests.jsonl"
+    rc=0
+    out=$(PATH="$dir/fakebin:$PATH" HOME="$dir/user-home" FM_HOME="$dir/home" \
+      FM_OMNIGENT_RECORD_META="$dir/home/state/$id.meta" FM_OMNIGENT_RECORD_GEN=s1.1.1 \
+      FM_OMNIGENT_PREFLIGHT="$dir/home/state/.$id.omnigent-preflight.s1.1.1.json" \
+      bash "$ROOT/bin/fm-omnigent.sh" run claude 'brief' 2>&1) || rc=$?
+    expect_code 1 "$rc" "a launch without its preflight result must fail"$'\n'"$out"
+    assert_present "$handoff" 'the failed launch left no receipt'
+    case "$next" in
+      teardown)
+        rc=0
+        out=$(wrapped_teardown "$dir" "$id") || rc=$?
+        expect_code 0 "$rc" "cleanup of a never-attempted launch must succeed"$'\n'"$out"
+        assert_absent "$dir/home/state/$id.meta" 'the never-started task record survived cleanup'
+        assert_present "$dir/fake/pool-return" 'the never-started task kept its lease'
+        assert_absent "$handoff" 'the launch receipt outlived its task record' ;;
+      relaunch)
+        rc=0
+        out=$(OMNI_SESSION_STATE=native-exit OMNI_NATIVE_COMMAND_FILE="$dir/fake/command" \
+          run_control "$dir" "$id" relaunch --note 'the first launch never started') || rc=$?
+        expect_code 0 "$rc" "relaunch of a never-attempted launch must succeed"$'\n'"$out"
+        [ "$(journal_field "$dir" "$id" phase)" = complete ] || fail 'the never-started task was not relaunched'
+        [ "$(meta_field "$dir" "$id" spawn_gen)" != s1.1.1 ] || fail 'relaunch kept the failed generation' ;;
+      possibly-created)
+        sed -i.bak 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=create-possible/' "$handoff" && rm -f "$handoff.bak"
+        rc=0
+        out=$(wrapped_teardown "$dir" "$id") || rc=$?
+        [ "$rc" -ne 0 ] || fail "cleanup released a launch that may have created a session: $out"
+        assert_contains "$out" 'native owner is unknown' 'a possibly created session lost its refusal'
+        assert_task_preserved "$dir" "$id" 'a possibly created session' ;;
+    esac
+    jq -se 'all(.[]; .event != "launch" and .method != "POST")' "$dir/serve/requests.jsonl" >/dev/null \
+      || fail "$next contacted the runtime for a launch that never started"
+  done
+  pass 'a launch that never reached the runtime is cleaned up or relaunched; a possible create is preserved'
+}
+
 test_exit_without_perl() {
   local dir out rc shell id=rl-no-perl
   dir=$(new_case no-perl "$id")
@@ -4001,6 +4232,15 @@ if [ "${1:-}" = --stop-budget ]; then
   exit 0
 fi
 
+if [ "${1:-}" = --stop-proof ]; then
+  test_omnigent_stop_proof_survives_into_cleanup
+  test_omnigent_stop_proof_survives_into_relaunch
+  test_omnigent_stop_proof_refusals_preserve_the_task
+  test_omnigent_stop_proof_on_herdr
+  test_omnigent_never_attempted_launch_is_recoverable
+  exit 0
+fi
+
 if [ "${1:-}" = --close-barrier ]; then
   test_omnigent_teardown_stop_barrier
   test_omnigent_delayed_identity_after_refused_retirement || exit 1
@@ -4023,6 +4263,11 @@ if [ "${1:-}" = --omnigent ]; then
   test_omnigent_explicit_exit_confirmation
   test_omnigent_direct_relaunch_stops_attach || exit 1
   test_omnigent_stop_budget
+  test_omnigent_stop_proof_survives_into_cleanup
+  test_omnigent_stop_proof_survives_into_relaunch
+  test_omnigent_stop_proof_refusals_preserve_the_task
+  test_omnigent_stop_proof_on_herdr
+  test_omnigent_never_attempted_launch_is_recoverable
   test_exit_without_perl
   exit 0
 fi
@@ -4114,6 +4359,11 @@ test_omnigent_codex_detach_stops_native
 test_omnigent_codex_stop_rejects_foreign_binding
 test_omnigent_direct_relaunch_stops_attach || exit 1
 test_omnigent_stop_budget
+test_omnigent_stop_proof_survives_into_cleanup
+test_omnigent_stop_proof_survives_into_relaunch
+test_omnigent_stop_proof_refusals_preserve_the_task
+test_omnigent_stop_proof_on_herdr
+test_omnigent_never_attempted_launch_is_recoverable
 test_exit_without_perl
 test_missing_worktree_refuses_before_stopping_anything
 test_relaunch_refuses_a_recorded_worktree_that_is_the_primary_home

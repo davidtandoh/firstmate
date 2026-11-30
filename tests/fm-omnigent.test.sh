@@ -6,6 +6,7 @@
 # Run with --launch for early identity and launch readiness checks.
 # Run with --receipt-lock for the receipt publication-contention regression.
 # Run with --early-host for early identity before remote host binding.
+# Run with --stop-proof for saved native-stop and never-attempted launch proof.
 set -euo pipefail
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -224,6 +225,291 @@ case "${1:-}" in
   ''|--launch) launch_checks ;;
 esac
 [ "${1:-}" != --launch ] || exit 0
+# Locked cleanup for a wrapped task, as teardown reaches it after taking the
+# lifecycle and record locks. Prints the helper's output; returns its status.
+close_locked() ( # <task meta> <task id>
+  SCRIPT_DIR="$ROOT/bin"
+  . "$ROOT/bin/fm-backend.sh"
+  . "$ROOT/bin/fm-timing-lib.sh"
+  . "$ROOT/bin/fm-control-exit-lib.sh"
+  FM_CONTROL_EXIT_WAIT=2 FM_CONTROL_POLL=0.05 fm_control_omnigent_close_locked "$1" "$2" 2>&1
+)
+stop_proof_checks() {
+  local -x FM_HOME="$TMP_ROOT/stop-proof" FM_STATE_OVERRIDE="$TMP_ROOT/stop-proof/state"
+  (
+  . "$ROOT/bin/fm-wake-lib.sh"
+  state=$FM_STATE_OVERRIDE
+  mkdir -p "$state"
+  meta="$state/worker.meta"
+  session=5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a server=http://127.0.0.1:6767 gen=s9.1.1
+  receipt="$state/omnigent-retirements/worker.stop"
+  service="$TMP_ROOT/serve"
+  printf '{"argv":["codex"]}\n' > "$service/result.json"
+  bind() { # [generation] [session] [server]
+    printf 'omnigent=on\nharness=codex\nspawn_gen=%s\nomnigent_session=%s\nomnigent_server=%s\n' \
+      "${1:-$gen}" "${2:-$session}" "${3:-$server}" > "$meta"
+  }
+  reset() {
+    rm -rf "$state/omnigent-retirements"
+    rm -f "$service/native-stopped.json" "$service/requests.jsonl" "$service/archived.jsonl"
+    bind
+  }
+  fresh() { bash "$OMNI" probe --fresh "$meta"; }
+  stop() { bash "$OMNI" _stop-codex "$meta" "$session" "$server" "$gen"; }
+  confirm() { bash "$OMNI" _confirm-exit "$meta" "$session" "$server" "$gen" native-stop; }
+  stops() { jq -s '[.[] | select(.method == "POST")] | length' "$service/requests.jsonl"; }
+  verified_stop() {
+    reset
+    stop || fail 'exact native stop was not acknowledged'
+    [ "$(confirm)" = dead ] || fail 'acknowledged stop was not confirmed in its own attempt'
+  }
+
+  # The saved reproduction: a later process must still see the verified stop.
+  reset
+  [ "$(fresh)" = alive ] || fail 'running native owner did not probe alive'
+  stop || fail 'exact native stop was not acknowledged'
+  [ "$(fresh)" = unknown ] || fail 'an acknowledgement alone proved the native owner ended'
+  [ "$(confirm)" = dead ] || fail 'acknowledged stop was not confirmed in its own attempt'
+  [ "$(fresh)" = dead ] || fail 'a later fresh probe forgot the verified native stop'
+  [ "$(bash "$OMNI" probe "$meta")" = unknown ] || fail 'a cached consult reused stop proof without a fresh session read'
+  mode=$(. "$ROOT/bin/fm-pr-lib.sh"; fm_pr_file_mode "$receipt")
+  [ "$mode" = 600 ] || fail "stop receipt is not owner-only: $mode"
+  jq -e --arg session "$session" --arg gen "$gen" --arg server "$server" --arg home "$(cd "$FM_HOME" && pwd -P)" '
+    .schema == 1 and .completed == true and .runner == "runner_token_ffffffffffffffffffffffffffffffff" and
+    .key == {generation:$gen,home:$home,server:$server,session:$session,task:"worker"}' "$receipt" >/dev/null \
+    || fail 'stop receipt does not bind the exact incarnation'
+  out=$(close_locked "$meta" worker) || fail "locked cleanup refused a saved verified stop: $out"
+  [ "$(stops)" = 1 ] || fail 'cleanup sent a second native stop'
+  jq -se --arg id "$session" 'length == 1 and .[0].id == $id' "$service/archived.jsonl" >/dev/null \
+    || fail 'cleanup did not archive the stopped session'
+  [ "$(fresh)" = dead ] || fail 'confirmed archive erased stop proof while the task record remains'
+  pass 'a verified native stop survives its exit command for later probes and locked cleanup'
+
+  verified_stop
+  out=$(OMNI_ARCHIVE_MODE=http-error close_locked "$meta" worker) || fail "failed archive blocked a proven stop: $out"
+  [ "$(fresh)" = dead ] || fail 'failed archive erased stop proof'
+  [ "$(find "$state/omnigent-retirements" -name '*.json' | wc -l | tr -d ' ')" = 1 ] || fail 'failed archive lost its retry receipt'
+  pass 'stop proof survives archive success and failure independently of the archive retry'
+
+  verified_stop
+  refuses() { # <label> <NAME=value for the later process>
+    local label=$1 got
+    got=$(env "$2" bash "$OMNI" probe --fresh "$meta")
+    [ "$got" != dead ] || fail "$label reused the stop receipt"
+    out=$(export "${2?}"; close_locked "$meta" worker) \
+      && fail "$label released a native owner through locked cleanup: $out"
+    assert_contains "$out" 'native owner is unknown' "$label lost the preserved-owner refusal"
+    assert_contains "$out" 'only Omnigent can stop that owner or prove it gone' "$label refusal does not name what is missing"
+  }
+  refuses 'an active response' OMNI_STOP_MODE=active
+  refuses 'an unreachable API' OMNI_HEALTH=down
+  refuses 'an unreadable session' OMNI_SESSION_STATE=server-error
+  refuses 'another runner incarnation' OMNI_SESSION_RUNNER=runner_token_00000000000000000000000000000000
+  printf '{"argv":["claude"]}\n' > "$service/result.json"
+  refuses 'another wrapper' OMNI_SESSION_STATE=runner-gone
+  printf '{"argv":["codex"]}\n' > "$service/result.json"
+  bind s9.2.2
+  refuses 'a stale generation' OMNI_SESSION_STATE=runner-gone
+  bind "$gen" 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b
+  refuses 'another session' OMNI_SESSION_STATE=runner-gone
+  bind "$gen" "$session" http://127.0.0.1:6768
+  refuses 'another server' OMNI_SESSION_STATE=runner-gone
+  bind
+  [ "$(env FM_HOME="$TMP_ROOT" bash "$OMNI" probe --fresh "$meta")" = unknown ] || fail 'another home reused the stop receipt'
+  [ "$(fresh)" = dead ] || fail 'refusal checks damaged the valid receipt'
+  rm -f "$service/native-stopped.json"
+  [ "$(fresh)" = alive ] || fail 'a restarted native owner still read as stopped'
+  pass 'a changed generation, session, server, runner, wrapper, response or owner state invalidates stop proof'
+
+  verified_stop
+  printf 'omnigent_attach_pid=%s\nomnigent_attach_start=%s\n' "$$" "$(fm_pid_start_time "$$")" >> "$meta"
+  [ "$(fresh)" = unknown ] || fail 'stop proof was reused while the recorded attach client still runs'
+  bind
+  printf 'omnigent_attach_pid=%s\nomnigent_attach_start=%s\n' "$$" 'Thu Jan  1 00:00:00 1970' >> "$meta"
+  [ "$(fresh)" = dead ] || fail 'an ended attach client with a reused pid blocked stop proof'
+  bind
+  printf 'omnigent_attach_pid=bad\nomnigent_attach_start=x\n' >> "$meta"
+  [ "$(fresh)" = unknown ] || fail 'an unreadable attach identity was treated as ended'
+  pass 'stop proof needs a dead or absent recorded attach client'
+
+  verified_stop
+  good=$(cat "$receipt")
+  rewrite() { (umask 077; printf '%s\n' "$1" > "$receipt"); }
+  # The caller has already damaged the receipt; restore it afterwards.
+  rejected() { # <label>
+    [ "$(fresh)" = unknown ] || fail "$1 stop receipt was accepted"
+    rm -rf "$receipt"
+    rewrite "$good"
+    [ "$(fresh)" = dead ] || fail "restoring the receipt after the $1 case failed"
+  }
+  rewrite "$(printf '%s' "$good" | jq -c '.completed = false')"; rejected pending
+  rewrite '{"schema":1'; rejected truncated
+  rewrite "$(printf '%s' "$good" | jq -c '.extra = 1')"; rejected extended
+  rewrite "$(printf '%s' "$good" | jq -c '.schema = 2')"; rejected unversioned
+  rewrite "$(printf '%s' "$good" | jq -c --arg pad "$(printf '%09000d' 0)" '.runner = $pad')"; rejected oversized
+  chmod 640 "$receipt"; rejected group-readable
+  mv "$receipt" "$TMP_ROOT/elsewhere.stop"
+  ln -s "$TMP_ROOT/elsewhere.stop" "$receipt"; rejected symlinked
+  rm -f "$receipt"; rejected missing
+  reset
+  bash "$OMNI" retire "$meta"
+  [ "$(OMNI_SESSION_STATE=runner-gone bash "$OMNI" probe --fresh "$meta")" = unknown ] \
+    || fail 'retirement intent and an idle snapshot were backfilled into stop proof'
+  pass 'only a complete, exact, owner-only receipt is stop proof; intent and idle snapshots are not'
+
+  # The owner stopped but its acknowledgement was lost: nothing may be saved.
+  reset
+  if OMNI_STOP_MODE=lost-ack stop; then fail 'a lost acknowledgement was accepted'; fi
+  [ ! -e "$receipt" ] || fail 'a lost acknowledgement left a stop receipt'
+  [ "$(confirm)" = unknown ] || fail 'an idle session confirmed a stop that was never acknowledged'
+  [ "$(fresh)" = unknown ] || fail 'a lost acknowledgement was treated as stop proof'
+  # A stop verified in memory but never saved must not be claimed as success.
+  reset
+  stop || fail 'exact native stop was not acknowledged'
+  chmod 770 "$state/omnigent-retirements"
+  [ "$(confirm)" = unknown ] || fail 'an unsaved stop receipt was reported as a confirmed stop'
+  chmod 700 "$state/omnigent-retirements"
+  [ "$(fresh)" = unknown ] || fail 'an interrupted confirmation left consumable stop proof'
+  reset
+  mkdir -p "$TMP_ROOT/foreign-store"
+  ln -s "$TMP_ROOT/foreign-store" "$state/omnigent-retirements"
+  if stop; then fail 'a stop whose acknowledgement could not be saved was reported acknowledged'; fi
+  [ -z "$(ls -A "$TMP_ROOT/foreign-store")" ] || fail 'a stop receipt was written through a symlinked store'
+  rm "$state/omnigent-retirements"
+  pass 'a lost acknowledgement or an unsaved receipt refuses the success claim'
+  )
+}
+never_attempted_checks() {
+  local -x FM_HOME="$TMP_ROOT/never" FM_STATE_OVERRIDE="$TMP_ROOT/never/state"
+  (
+  . "$ROOT/bin/fm-wake-lib.sh"
+  state=$FM_STATE_OVERRIDE
+  mkdir -p "$state" "$TMP_ROOT/never-worktree"
+  meta="$state/worker.meta"
+  gen=s8.1.1
+  service="$TMP_ROOT/serve"
+  handoff="$state/.worker.omnigent.$gen.meta"
+  record() { # [generation]
+    printf 'harness=codex\nkind=scout\nworktree=%s\nomnigent=on\nspawn_gen=%s\nomnigent_launch_deadline=%s\n' \
+      "$TMP_ROOT/never-worktree" "${1:-$gen}" "$(($(date +%s) + 360))" > "$meta"
+  }
+  fresh() { bash "$OMNI" probe --fresh "$meta"; }
+  launches() { jq -s '[.[] | select(.event == "launch")] | length' "$service/requests.jsonl"; }
+  # A bound launch whose single-use preflight result is missing fails before
+  # the runtime is executed, like the selected-account handoff failure.
+  failed_launch() {
+    FM_OMNIGENT_RECORD_META="$meta" FM_OMNIGENT_RECORD_GEN="$gen" \
+      FM_OMNIGENT_PREFLIGHT="$state/.worker.omnigent-preflight.$gen.json" \
+      bash "$OMNI" run codex 'brief' > "$TMP_ROOT/never.out" 2>&1
+  }
+  rm -f "$service/requests.jsonl"
+  : > "$service/requests.jsonl"
+  record
+  [ "$(fresh)" = unknown ] || fail 'an empty binding alone proved no session exists'
+  if failed_launch; then fail 'a launch without its preflight result succeeded'; fi
+  assert_grep 'invalid preflight handoff' "$TMP_ROOT/never.out" 'the launch did not fail at the preflight boundary'
+  [ "$(launches)" = 0 ] || fail 'a launch that failed before the runtime still made a create request'
+  if ! grep -qx "spawn_gen=$gen" "$handoff" || ! grep -qx 'omnigent_launch_attempt=never-attempted:preflight' "$handoff"; then
+    fail 'a failure before any create request left no generation-bound never-attempted receipt'
+  fi
+  if ! grep -Eq '^omnigent_launcher_pid=[0-9]+$' "$handoff" || ! grep -q '^omnigent_launcher_start=.' "$handoff"; then
+    fail 'the never-attempted receipt does not name its launcher'
+  fi
+  mode=$(. "$ROOT/bin/fm-pr-lib.sh"; fm_pr_file_mode "$handoff")
+  [ "$mode" = 600 ] || fail "never-attempted receipt is not owner-only: $mode"
+  [ "$(fresh)" = dead ] || fail 'a never-attempted launch with an ended launcher stayed unknown'
+  [ "$(bash "$OMNI" probe "$meta")" = unknown ] || fail 'a cached consult accepted the never-attempted receipt'
+  bash "$OMNI" launch-status "$meta" > "$TMP_ROOT/never.status"
+  jq -e --arg gen "$gen" '.outcome == "failed" and .reason == "never-attempted" and .generation == $gen and .session == ""' \
+    "$TMP_ROOT/never.status" >/dev/null || fail 'supervision was not told the launch never started'
+  bash "$ROOT/bin/fm-crew-state.sh" worker > "$TMP_ROOT/never.crew"
+  grep -q '^state: failed.*source: omnigent.*never-attempted' "$TMP_ROOT/never.crew" || fail 'crew state hid the never-attempted launch'
+  good=$(cat "$handoff")
+  out=$(close_locked "$meta" worker) || fail "locked cleanup refused a never-attempted launch: $out"
+  [ "$(launches)" = 0 ] || fail 'cleanup of a never-attempted launch contacted the runtime'
+  pass 'a launch that failed before any create request can be cleaned up from its receipt'
+
+  restore() { rm -rf "$handoff"; (umask 077; printf '%s\n' "$good" > "$handoff"); record; }
+  # The caller has already staged the condition. Without a handoff file the
+  # locked capture waits ten seconds for one, so those cases stop at the probe.
+  refuses() { # <label> [probe-only]
+    [ "$(fresh)" = unknown ] || fail "$1 was accepted as a never-attempted launch"
+    if [ "${2:-}" != probe-only ]; then
+      out=$(close_locked "$meta" worker) && fail "$1 released an unproven launch through locked cleanup: $out"
+      assert_contains "$out" 'native owner is unknown' "$1 lost the preserved-owner refusal"
+    fi
+    restore
+    [ "$(fresh)" = dead ] || fail "restoring the receipt after the $1 case failed"
+  }
+  restore
+  record s8.2.2; refuses 'a changed generation' probe-only
+  rm -f "$handoff"; refuses 'an absent receipt' probe-only
+  printf 'spawn_gen=%s\n' "$gen" > "$handoff"; refuses 'a truncated receipt'
+  printf '%s\nomnigent_session=%s\n' "$good" 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c > "$handoff"; refuses 'a receipt beside a session'
+  printf '%s\n' "$good" | sed 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=never-attempted:guess/' > "$handoff"; refuses 'an unknown failed boundary'
+  printf '%s\n' "$good" | sed 's/^omnigent_launch_attempt=.*/omnigent_launch_attempt=create-possible/' > "$handoff"; refuses 'a launch that may have created a session'
+  { printf '%s\n' "$good"; head -c 5000 /dev/zero | tr '\0' '#'; printf '\n'; } > "$handoff"; refuses 'an oversized receipt'
+  chmod 640 "$handoff"; refuses 'a group-readable receipt'
+  mv "$handoff" "$TMP_ROOT/elsewhere.handoff"; ln -s "$TMP_ROOT/elsewhere.handoff" "$handoff"; refuses 'a symlinked receipt'
+  printf '%s\n' "$good" | sed "s/^omnigent_launcher_pid=.*/omnigent_launcher_pid=$$/; s/^omnigent_launcher_start=.*/omnigent_launcher_start=$(fm_pid_start_time "$$")/" > "$handoff"
+  refuses 'a launcher that is still running'
+  printf 'omnigent_unnamed=%s http://127.0.0.1:6767 codex-native-ui 1 -\n' 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c >> "$meta"; refuses 'a late unverified session'
+  printf 'omnigent_launch_ack=%s\n' "$gen" >> "$meta"; refuses 'an acknowledged brief'
+  printf 'spawn_gen=%s\nomnigent_unnamed=%s http://127.0.0.1:6767 codex-native-ui 1 -\nomnigent_remote_server=\n' \
+    "$gen" 7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c > "$handoff"; refuses 'a late session handoff'
+  printf '%s\n' "$good" | sed "s/^omnigent_launcher_pid=.*/omnigent_launcher_pid=$$/" > "$handoff"
+  [ "$(fresh)" = dead ] || fail 'an ended launcher whose pid was reused blocked cleanup'
+  pass 'a changed generation, absent or unsafe receipt, late session, or live launcher keeps the launch unknown'
+
+  # Retirement can race the launch: the launcher then refuses before create.
+  restore
+  rm -f "$handoff"
+  bash "$OMNI" retire "$meta"
+  if failed_launch; then fail 'a retired generation launched'; fi
+  [ "$(launches)" = 0 ] || fail 'a retired generation made a create request'
+  [ "$(fresh)" = dead ] || fail 'concurrent retirement hid the never-attempted receipt'
+  # A later launcher of the same generation that reaches the runtime replaces
+  # the earlier receipt, so the generation is fenced before any create request.
+  record
+  rc=0
+  FM_OMNIGENT_RECORD_META="$meta" FM_OMNIGENT_RECORD_GEN="$gen" OMNI_RECORD_MODE=missing OMNI_EXIT=1 \
+    bash "$OMNI" run codex 'brief' > "$TMP_ROOT/never.out" 2>&1 || rc=$?
+  [ "$rc" = 1 ] || fail "a launch that ended without a session record lost its exit status: $rc"
+  [ "$(launches)" = 1 ] || fail 'the runtime was not executed'
+  grep -qx 'omnigent_launch_attempt=create-possible' "$handoff" || fail 'a launch that reached the runtime kept a never-attempted receipt'
+  [ "$(fresh)" = unknown ] || fail 'a launch that may have created a session was treated as never attempted'
+  for _ in $(seq 1 100); do grep -q '^omnigent_launch_error=' "$meta" && break; sleep 0.1; done
+  out=$(close_locked "$meta" worker) && fail "cleanup released a launch that may have created a session: $out"
+  bash "$OMNI" launch-status "$meta" > "$TMP_ROOT/never.status"
+  jq -e '.outcome == "failed" and .reason == "launch-ended-unconfirmed"' "$TMP_ROOT/never.status" >/dev/null \
+    || fail 'a launch that reached the runtime was reported never attempted'
+  # The first session identity of a launch that fails after create survives.
+  record
+  rm -f "$handoff"
+  rc=0
+  FM_OMNIGENT_RECORD_META="$meta" FM_OMNIGENT_RECORD_GEN="$gen" OMNI_RECORD_MODE=early-failure \
+    bash "$OMNI" run codex 'brief' > "$TMP_ROOT/never.out" 2>&1 || rc=$?
+  [ "$rc" = 1 ] || fail 'a binding failure lost the native exit status'
+  for _ in $(seq 1 100); do grep -q '^omnigent_session=' "$meta" && break; sleep 0.1; done
+  grep -qx 'omnigent_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$meta" || fail 'a failure after create lost its session identity'
+  [ ! -e "$handoff" ] || ! grep -q '^omnigent_launch_attempt=never-attempted' "$handoff" \
+    || fail 'a failure after create was recorded as never attempted'
+  [ "$(OMNI_SESSION_STATE=runner-gone fresh)" = unknown ] || fail 'a created session with an offline runner was treated as stopped'
+  # A stopped attach client says nothing about a surviving native owner.
+  [ "$(fresh)" = alive ] || fail 'a surviving native owner was hidden by its stopped attach client'
+  [ "$(. "$ROOT/bin/fm-backend.sh"; fm_backend_omnigent_agent_state dead "$meta")" = unknown ] \
+    || fail 'a stopped attach client proved its native owner ended'
+  pass 'a launch that reached the runtime keeps its identity and stays protected'
+
+  # An unbound launch has no task record to protect and writes nothing.
+  rm -f "$handoff"
+  if FM_OMNIGENT_PREFLIGHT="$state/.missing.json" bash "$OMNI" run codex 'brief' > "$TMP_ROOT/never.out" 2>&1; then
+    fail 'an unbound launch without its preflight result succeeded'
+  fi
+  [ -z "$(find "$state" -name '.*.omnigent.*.meta')" ] || fail 'an unbound launch wrote a launch receipt'
+  pass 'only a task-bound launch records its attempt'
+  )
+}
 retirement_checks() (
   . "$ROOT/bin/fm-backend.sh"
   export FM_HOME="$TMP_ROOT/retirement" FM_STATE_OVERRIDE="$TMP_ROOT/retirement/state"
@@ -426,6 +712,11 @@ retirement_checks() (
 )
 if [ "${1:-}" = --retirement ]; then
   retirement_checks
+  exit
+fi
+if [ "${1:-}" = --stop-proof ]; then
+  stop_proof_checks
+  never_attempted_checks
   exit
 fi
 polling_checks() (
@@ -1661,3 +1952,5 @@ for parent in '' https://other.example.ts.net; do
 done
 pass 'an HTTPS server is trusted only as the explicitly named parent server'
 retirement_checks
+stop_proof_checks
+never_attempted_checks

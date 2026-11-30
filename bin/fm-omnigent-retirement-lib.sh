@@ -15,6 +15,19 @@
 # It uses exact-session reads only; unknown stops remain pending and print a
 # diagnostic. A restart needs no in-memory inventory. No pending receipt expires.
 # --dry-run prints the receipt and cursor paths without writes or API calls.
+#
+# Native-stop receipts share this store and key but have their own lifetime:
+# <state>/omnigent-retirements/<task>.stop, one per task, at most 8192 bytes,
+# owner-only. schema=1; key as above; runner is the Omnigent runner id that
+# acknowledged the exact-session stop; completed turns true only after that
+# exit attempt's fresh idle confirmation. Only an exit attempt writes one, under
+# the task lifecycle lock; publication is atomic and takes no record lock.
+# A completed receipt is reusable stop proof for that key alone: another
+# generation, session, server, home or runner never matches it, and the reader
+# in fm-omnigent.sh still requires a fresh inactive session read.
+# Archive confirmation, archive failure and the sweep never touch it; teardown
+# removes it with the task record. Nothing backfills one from retirement
+# intent, an archive receipt's stopped field, or an idle session.
 set -euo pipefail
 
 # shellcheck source=bin/fm-wake-lib.sh
@@ -80,6 +93,44 @@ retirement_key() { # <task> <generation>; canonical identity shared by every wri
   jq -cnS --arg home "$RETIRE_HOME" --arg task "$1" --arg generation "$2" \
     --arg server "$SERVER" --arg session "$SESSION_ID" \
     '{home:$home,task:$task,generation:$generation,server:$server,session:$session}'
+}
+
+stop_receipt_path() { # <task-meta>; needs SESSION_ID and SERVER; sets STOP_RECEIPT, STOP_KEY
+  local meta=$1 state=${1%/*} task=${1##*/} gen
+  task=${task%.meta}
+  gen=$(fm_meta_get "$meta" spawn_gen)
+  [[ "$task" =~ ^[A-Za-z0-9_-]+$ && "$gen" =~ ^[A-Za-z0-9._-]+$ && "$SESSION_ID" =~ ^[a-f0-9]{32}$ ]] || return 1
+  retirement_store "$state" || return 1
+  STOP_KEY=$(retirement_key "$task" "$gen") || return 1
+  STOP_RECEIPT="$RETIRE_DIR/$task.stop"
+}
+
+# Print the runner named by this exact binding's stop receipt. With `completed`
+# only a confirmed stop qualifies; otherwise an acknowledged one does too.
+stop_receipt_runner() { # <task-meta> [completed]
+  local raw mode LC_ALL=C
+  stop_receipt_path "$1" || return 1
+  fm_backlog_record_present "$STOP_RECEIPT" 'stop receipt' "$RETIRE_DIR" &&
+    [ ! -L "$STOP_RECEIPT" ] && [ -O "$STOP_RECEIPT" ] || return 1
+  mode=$(fm_pr_file_mode "$STOP_RECEIPT") || return 1
+  [ $((8#$mode & 8#077)) -eq 0 ] || return 1
+  raw=$(head -c 8193 "$STOP_RECEIPT" && printf '.') || return 1
+  raw=${raw%.}
+  [ "${#raw}" -le 8192 ] || return 1
+  printf '%s' "$raw" | jq -rse --argjson key "$STOP_KEY" --arg need "${2:-}" '
+    select(length == 1) | .[0] |
+    select(type == "object" and keys == ["completed","key","runner","schema"]) |
+    select(.schema == 1 and .key == $key and (.completed | type == "boolean")) |
+    select($need != "completed" or .completed) |
+    .runner | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))
+  ' 2>/dev/null
+}
+
+stop_receipt_write() { # <task-meta> <runner> <completed: true|false>
+  [[ "$2" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || return 1
+  stop_receipt_path "$1" || return 1
+  retirement_publish "$STOP_RECEIPT" "$(jq -cnS --argjson key "$STOP_KEY" --arg runner "$2" \
+    --argjson completed "$3" '{schema:1,key:$key,runner:$runner,completed:$completed}')"
 }
 
 retirement_save() ( # <task-meta>; called under task record lock before retirement

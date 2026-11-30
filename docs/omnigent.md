@@ -52,6 +52,7 @@ The remote host owns the readiness clock, and an unreadable remote result remain
 Relaunch refreshes the parent's route fields from the replacement and drops the previous launch's acknowledgement and failure.
 After a confirmed start, ordinary supervision continues to report current work and native-owner state.
 Readiness failure preserves the record, session identity, endpoint, and worktree lease for recovery.
+A launch that ends before the launcher executes the runtime reports `failed` with reason `never-attempted`, because [no session exists for that generation](#launches-that-never-reach-the-runtime).
 
 ## Session titles
 
@@ -140,8 +141,9 @@ A successful session read proves reachability without a separate `/health` reque
 An inconclusive session read remains unknown; server health cannot prove native-owner termination.
 Slow or failed reads reduce the refresh rate through bounded backoff.
 The [`bin/fm-omnigent.sh` header](../bin/fm-omnigent.sh) owns expiry, request limits, cache identity, and refresh mechanics.
-Outside an explicit exit attempt, only a confirmed absent exact session reads as dead and permits recovery.
-A disconnected runner, unreachable server, archived flag, failed turn, absent binding, or inconclusive session response reads as unknown.
+Outside an explicit exit attempt, a fresh read reports the native owner stopped in three cases only.
+The exact session is confirmed absent, a [saved stop receipt](#saved-stop-proof) matches a fresh inactive session, or the generation holds a [never-attempted receipt](#launches-that-never-reach-the-runtime).
+Without one of those, a disconnected runner, unreachable server, archived flag, failed turn, absent binding, or inconclusive session response reads as unknown.
 An attach client that stops or disappears does not prove that its native owner stopped.
 Unknown native-owner state withholds process-group signals, replacement, recovery, and teardown lease release; crew-state output reports the degradation.
 Secondmate recovery readers require fresh session reads, including remote recovery probes.
@@ -152,8 +154,60 @@ If a serve switch already detached the Codex client, exit and relaunch use the s
 The stop verifies the recorded session identity, wrapper, server binding, and generation independently of attach-client state.
 The stop preserves conversation history and must be acknowledged before a fresh idle session with an offline runner can confirm that exit attempt.
 An acknowledgement alone, a still-online runner, an active response, or a failed read cannot confirm the native stop.
-The shared exit implementation in `bin/fm-control-exit-lib.sh` scopes this confirmation to the exit attempt in control, teardown, or relaunch; supervision and independent recovery continue to require native absence.
+The shared exit implementation in `bin/fm-control-exit-lib.sh` scopes the reachable-idle confirmation to the exit attempt in control, teardown, or relaunch.
+Only the acknowledged Codex native stop is saved for later commands; supervision and independent recovery otherwise continue to require native absence.
 Cached supervision verdicts never authorize that signal.
+
+### Saved stop proof
+
+```mermaid
+flowchart LR
+    stop[Exit: exact native stop acknowledged] --> confirm[Fresh read: idle, runner offline]
+    confirm --> receipt[Stop receipt: home, task, generation, server, session, runner]
+    receipt --> later[Later cleanup or relaunch]
+    later --> fresh[Fresh read of the same session]
+    fresh -->|Same runner, still inactive, attach client ended| stopped[Owner is stopped]
+    fresh -->|Anything else| unknown[Unknown: preserve endpoint, record and lease]
+```
+
+Takeaway: a verified native stop is saved once, and a later command reuses it only for the exact incarnation that acknowledged it.
+
+An exit command and the cleanup or relaunch that follows it are separate processes.
+The exit therefore saves its proof instead of holding it in memory.
+The exact-session stop saves the Omnigent runner id that acknowledged it before the exit attempt may confirm.
+The fresh idle confirmation completes that receipt before the exit reports success.
+An exit whose receipt cannot be saved reports an unconfirmed stop.
+A later fresh probe treats the owner as stopped only when all of these hold:
+
+- The completed receipt names the record's home, task, spawn generation, server, and session.
+- The fresh session read reports the same runner id, an offline runner, an idle status, and no active response.
+- The recorded attach client has ended, or the record names none.
+
+A different generation, session, server, or runner id never matches, so a replacement worker cannot use the receipt of the worker it replaced.
+A runner that is online again reads as alive.
+Archive confirmation, archive failure, and the archive retry sweep leave the receipt in place; cleanup removes it with the task record.
+Retirement intent, the archive receipt's own stop field, an idle session, and a shell prompt never become a stop receipt.
+A record with no completed receipt keeps refusing; a disconnected worker of that kind needs Omnigent to stop its owner or prove the owner absent.
+Only the Codex wrapper has an acknowledged native stop, so only Codex workers save this proof.
+The [retirement library header](../bin/fm-omnigent-retirement-lib.sh) owns the receipt format.
+
+### Launches that never reach the runtime
+
+A task-bound launcher records its attempt in the generation-specific handoff before anything can create a session.
+The record names the launcher process and starts as `create-possible`.
+If the launcher ends before it executes the runtime, the record becomes `never-attempted` and names the boundary that failed: the upgrade window, preflight, or launch setup.
+A missing or refused preflight result is a preflight failure.
+A launcher that reaches the runtime leaves `create-possible` in place until this launch's session identity replaces it.
+A fresh probe of a record with no session treats the launch as stopped only when all of these hold:
+
+- The handoff for the record's current spawn generation is a valid `never-attempted` receipt.
+- The record holds no session, no unverified fallback, and no brief acknowledgement.
+- The launcher process named by the receipt has ended.
+
+An absent, unsafe, superseded, or `create-possible` handoff stays unknown, as does a launcher that is still running.
+A later launcher of the same generation rewrites the record before it can create a session, so an earlier receipt cannot hide that session.
+Cleanup removes the handoff with the task record.
+The [`bin/fm-omnigent.sh` header](../bin/fm-omnigent.sh) owns the record format.
 
 ## Upgrade pause window
 

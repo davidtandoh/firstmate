@@ -1684,6 +1684,23 @@ remove_pr_poll_artifacts() {
     "$state_dir/$id.merge-authority" "$state_dir/$id.check-trust" || return 1
 }
 
+# The record is gone, so its saved Omnigent stop proof and launch attempt
+# records have nothing left to prove; a retry before that point still needs
+# them (owners: bin/fm-omnigent-retirement-lib.sh, bin/fm-omnigent.sh). Launch
+# records are matched by the spawn generation form, so a task whose id merely
+# extends this one's keeps its own.
+remove_omnigent_proof() {  # <state> <task-id>
+  local state_dir=$1 id=$2 record gen
+  rm -f "$state_dir/omnigent-retirements/$id.stop"
+  for record in "$state_dir/.$id.omnigent."*.meta; do
+    [ -f "$record" ] || continue
+    gen=${record#"$state_dir/.$id.omnigent."}
+    gen=${gen%.meta}
+    [[ "$gen" =~ ^s[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    rm -f "$record"
+  done
+}
+
 pr_number_from_target() {
   local target=$1 n
   case "$target" in
@@ -3755,6 +3772,7 @@ cleanup_firstmate_home_children() {
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
+    remove_omnigent_proof "$sub_state" "$child_id"
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$(fm_wake_signal_seen_path "$sub_state" "$sub_state/$child_id.turn-ended")" \
       "$sub_state/$child_id.pi-ext.ts" "$sub_state/$child_id.omp-ext.ts" \
@@ -4419,6 +4437,7 @@ else
     exit 1
   fi
 fi
+remove_omnigent_proof "$STATE" "$ID"
 # Record the retention clock only after the closed endpoint, returned lease,
 # and successful Done transition. A held or discarded task gets no receipt.
 # A failed receipt leaves all data ineligible, without undoing completed teardown.

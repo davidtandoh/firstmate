@@ -3,6 +3,8 @@
 # Callers provide the validated task context and hold its lifecycle lock.
 # Teardown also holds the task-record lock and sets CONTROL_RECORD_LOCKED=1.
 # The ordinary control path owns busy retirement; teardown owns its own cleanup.
+# A verified Codex native stop is saved by fm-omnigent.sh before do_exit prints
+# `stopped`, so the fresh probe of a later command can still prove it.
 set -euo pipefail
 
 agent_state() {
@@ -564,9 +566,11 @@ fm_control_omnigent_close_locked() (
   die() { echo "error: $1; preserving endpoint, record and worktree lease" >&2; exit 1; }
   "$SCRIPT_DIR/fm-omnigent.sh" capture --record-locked "$META" || true
   "$SCRIPT_DIR/fm-omnigent.sh" retire --record-locked "$META" || die 'could not persist Omnigent retirement intent'
+  # Dead here is an absent session, this incarnation's saved stop receipt, or
+  # its never-attempted launch receipt (fm-omnigent.sh header).
   result=$("$SCRIPT_DIR/fm-omnigent.sh" probe --fresh "$META")
   if [ "$result" != dead ]; then
-    [ "$result" = alive ] || die "task $ID's Omnigent native owner is unknown"
+    [ "$result" = alive ] || die "task $ID's Omnigent native owner is unknown: its session is not confirmed absent and no saved stop or never-attempted receipt covers this launch, so only Omnigent can stop that owner or prove it gone"
     fm_backend_validate_task_endpoint "$META" "$ID" || exit 1
     BACKEND=$FM_BACKEND_VALIDATED_BACKEND T=$FM_BACKEND_VALIDATED_TARGET
     LABEL="fm-$ID"

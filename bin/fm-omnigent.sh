@@ -134,10 +134,32 @@
 # complete status command rather than guessing which internal probe was slow.
 # _title-session is the private bounded API operation used by the stderr reader.
 # _stop-codex <meta> <session> <server> <generation> sends the native stop
-# event only after a fresh matching Codex session read, under the snapshot lock.
-# Its acknowledgement is scoped to this exit attempt. _confirm-exit accepts
-# an optional native-stop acknowledgement from that caller, permitting an
-# offline runner only after the acknowledged stop and a fresh idle session read.
+# event only after a fresh matching Codex session read that names its runner,
+# under the snapshot lock, then saves that runner in the task's stop receipt.
+# _confirm-exit accepts an optional native-stop argument from that caller. It
+# then requires that saved acknowledgement, the same runner offline and a fresh
+# idle session read, and completes the receipt before printing dead. A receipt
+# that cannot be saved leaves the stop unconfirmed.
+# probe --fresh also prints dead for a session that still exists, or for a
+# record without one, in exactly two cases:
+# - the completed stop receipt names this binding, the fresh session read shows
+#   its runner offline, idle and without an active response, and the recorded
+#   attach process has ended or none is recorded;
+# - the record has no session, unverified fallback or brief acknowledgement,
+#   and this generation's handoff is a never-attempted receipt whose launcher
+#   process has ended.
+# Cached consults use neither receipt. Stop receipt format and lifetime:
+# fm-omnigent-retirement-lib.sh header.
+# A task-bound run (FM_OMNIGENT_RECORD_META and FM_OMNIGENT_RECORD_GEN) first
+# publishes <state>/.<task>.omnigent.<generation>.meta, owner-only, holding
+# spawn_gen=, omnigent_launcher_pid=, omnigent_launcher_start= and
+# omnigent_launch_attempt=create-possible. Leaving before the runtime is
+# executed rewrites that last line to never-attempted:<boundary>, where the
+# boundary is upgrade-window, preflight or launch-setup. This launch's session
+# handoff replaces the whole record; a record that already carries a session
+# identity is never rewritten. A launch that cannot publish its record refuses.
+# --dry-run writes none. launch-status reports a never-attempted generation as
+# failed with reason never-attempted.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-timeout-lib.sh
@@ -279,6 +301,8 @@ launch_status() { # <meta>; no API request, stop action or persistent mutation
   elif [ "$ack" = "$gen" ] && [ -n "$SESSION_ID" ] && [ "$outcome" != failed ] &&
        [[ "$verified" =~ ^[0-9]{1,10}$ ]] && [ "$verified" -le "$deadline" ]; then
     outcome=started; reason='identity-and-brief-confirmed'
+  elif [ -z "$SESSION_ID" ] && [ "$outcome" != failed ] && launch_never_attempted "$meta"; then
+    outcome=failed; reason=never-attempted;
   elif [ "$retired" = "$gen" ]; then outcome=failed; reason=retired;
   elif [ "$now" -gt "$deadline" ]; then outcome=failed; reason='readiness-timeout';
   fi
@@ -546,6 +570,61 @@ record_session() { # <absolute task meta> <spawn generation>
   )
 }
 
+# Record what this launcher has done for its generation, in the same handoff
+# a session identity later replaces. create-possible fences the generation
+# before anything can create a session; never-attempted:<boundary> replaces it
+# when the launcher ends before executing the runtime. A handoff that already
+# carries a session identity is left alone: that session still needs stop proof.
+launch_attempt() { # <create-possible|never-attempted:<boundary>>
+  local attempt=$1 meta=${FM_OMNIGENT_RECORD_META:-} gen=${FM_OMNIGENT_RECORD_GEN:-} dir base
+  [[ "$meta" == /*.meta && "$gen" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  fm_dirname_to dir "$meta"
+  fm_basename_to base "$meta"
+  local -x FM_STATE_OVERRIDE="$dir"
+  (
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+    pending="$dir/.${base%.meta}.omnigent.$gen.meta"
+    if [ -e "$pending" ] || [ -L "$pending" ]; then
+      [ -f "$pending" ] && [ ! -L "$pending" ] || exit 1
+      ! grep -Eq '^omnigent_(session|unnamed)=' "$pending" || exit 0
+    fi
+    umask 077
+    tmp="$pending.${BASHPID:-$$}"
+    if ! printf 'spawn_gen=%s\nomnigent_launcher_pid=%s\nomnigent_launcher_start=%s\nomnigent_launch_attempt=%s\n' \
+        "$gen" "$LAUNCHER_PID" "$LAUNCHER_START" "$attempt" > "$tmp" ||
+      ! fm_backlog_atomic_transition publish "$tmp" "$pending" 'launch attempt' "$dir"; then
+      rm -f "$tmp"
+      exit 1
+    fi
+  )
+}
+
+# Is this generation's handoff a valid never-attempted receipt for a record
+# with no session of any kind? With `ended`, its launcher must also be
+# positively gone. Anything else, including an absent, superseded, unsafe or
+# create-possible handoff, is not proof that no session exists.
+launch_never_attempted() { # <task meta> [ended]; the caller read an empty binding
+  local meta=$1 dir base gen pending raw mode nl=$'\n' shape
+  [ -z "$(fm_meta_get "$meta" omnigent_unnamed)$(fm_meta_get "$meta" omnigent_launch_ack)$(fm_meta_get "$meta" omnigent_launch_verified_at)" ] || return 1
+  gen=$(fm_meta_get "$meta" spawn_gen)
+  [[ "$gen" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  fm_dirname_to dir "$meta"
+  fm_basename_to base "$meta"
+  pending="$dir/.${base%.meta}.omnigent.$gen.meta"
+  [ -f "$pending" ] && [ ! -L "$pending" ] && [ -O "$pending" ] || return 1
+  # shellcheck source=bin/fm-pr-lib.sh
+  . "$SCRIPT_DIR/fm-pr-lib.sh"
+  mode=$(fm_pr_file_mode "$pending") || return 1
+  [ $((8#$mode & 8#077)) -eq 0 ] || return 1
+  raw=$(LC_ALL=C head -c 1025 "$pending") || return 1
+  [ "${#raw}" -le 1024 ] || return 1
+  shape="^spawn_gen=([^$nl]+)${nl}omnigent_launcher_pid=([0-9]+)${nl}omnigent_launcher_start=([^$nl]+)${nl}"
+  shape="${shape}omnigent_launch_attempt=never-attempted:(upgrade-window|preflight|launch-setup)\$"
+  [[ "$raw" =~ $shape ]] && [ "${BASH_REMATCH[1]}" = "$gen" ] && [ "${BASH_REMATCH[2]}" -gt 1 ] || return 1
+  [ "${2:-}" != ended ] || process_ended "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
 capture_session() {
   local locked=0 meta capture_dir base gen pending lock status=0 attempt wrapper started host extra
   if [ "${1:-}" = --record-locked ]; then locked=1; shift; fi
@@ -570,7 +649,8 @@ capture_session() {
     gen=$FM_BACKLOG_META_SPAWN_GEN
     pending="$capture_dir/.${base%.meta}.omnigent.$gen.meta"
     for ((attempt=0; attempt<100; attempt++)); do
-      [ ! -f "$pending" ] || break
+      # A launcher that may still create its session has handed nothing off yet.
+      [ -f "$pending" ] && ! grep -qx 'omnigent_launch_attempt=create-possible' "$pending" && break
       sleep 0.1
     done
     if [ "$(fm_meta_get "$pending" spawn_gen)" = "$gen" ] &&
@@ -788,6 +868,38 @@ snapshot_now() {
   fi
 }
 
+# True only when the recorded process is positively gone: no such pid, or the
+# pid now belongs to a process with another start time. No recorded identity
+# means there is no process to wait for; a partial or unreadable one proves
+# nothing.
+process_ended() { # <pid> <start time>
+  local pid=$1 started=$2 current
+  [ -n "$pid$started" ] || return 0
+  [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && [ -n "$started" ] || return 1
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  fm_pid_alive "$pid" || return 0
+  current=$(fm_pid_start_time "$pid") || return 1
+  [ "$current" != "$started" ]
+}
+
+# Reuse a verified native stop in a later process: this binding's completed
+# stop receipt, a fresh read of the same idle session whose acknowledging
+# runner is still offline, and an ended attach client. The archive flag is
+# history retirement and decides nothing here.
+stop_proven() { # <task meta> <fresh session body>; needs code, SESSION_ID, SERVER
+  local meta=$1 state=${1%/*} task=${1##*/} runner
+  [ "$code" = 200 ] && [ -e "$state/omnigent-retirements/${task%.meta}.stop" ] || return 1
+  # shellcheck source=bin/fm-omnigent-retirement-lib.sh
+  . "$SCRIPT_DIR/fm-omnigent-retirement-lib.sh"
+  runner=$(stop_receipt_runner "$meta" completed) || return 1
+  jq -se --arg id "$SESSION_ID" --arg runner "$runner" 'length == 1 and (.[0] |
+    .id == $id and .runner_id == $runner and .runner_online == false and
+    .labels["omnigent.wrapper"] == "codex-native-ui" and .status == "idle" and
+    .active_response_id == null)' "$2" >/dev/null 2>&1 || return 1
+  process_ended "$(fm_meta_get "$meta" omnigent_attach_pid)" "$(fm_meta_get "$meta" omnigent_attach_start)"
+}
+
 # One cache per task, containing only the two supervision projections. The
 # existing lock and atomic record publisher own filesystem mutation mechanics.
 # A cache failure refuses the consult instead of multiplying uncached requests.
@@ -798,7 +910,15 @@ supervision_snapshot() ( # <probe|approvals> [--fresh] <task meta>
   if [ "${1:-}" = --fresh ]; then fresh=1; shift; fi
   [ "$#" -eq 1 ] || fail "$field requires one task record"
   meta=$1
-  if ! read_binding "$meta" || [ -z "$SESSION_ID" ]; then echo unknown; return 0; fi
+  read_binding "$meta" || { echo unknown; return 0; }
+  if [ -z "$SESSION_ID" ]; then
+    if [ "$field" = probe ] && [ "$fresh" = 1 ] && launch_never_attempted "$meta" ended; then
+      echo dead
+    else
+      echo unknown
+    fi
+    return 0
+  fi
   now=$(snapshot_now) || { echo unknown; return 0; }
   trap 'rm -f -- "${body:-}" "${staged:-}"; [ -z "$SNAPSHOT_LOCK" ] || fm_lock_release "$SNAPSHOT_LOCK"' EXIT
   snapshot_lock_acquire "$meta" "$((fresh * 6))" || { echo unknown; return 0; }
@@ -836,6 +956,7 @@ supervision_snapshot() ( # <probe|approvals> [--fresh] <task meta>
   started=$SECONDS
   if ! session_snapshot "$body"; then code=000; fi
   probe=$(probe_from_snapshot "$body")
+  if [ "$fresh" = 1 ] && [ "$probe" = unknown ] && stop_proven "$meta" "$body"; then probe=dead; fi
   approvals=$(approvals_from_snapshot "$body")
   if [ "$approvals" = unknown ] || [ "$probe" = unknown ] || [ $((SECONDS - started)) -ge 3 ]; then
     cooldown=1
@@ -867,7 +988,7 @@ exit_binding_matches() { # <meta> <session> <server> <generation>
 }
 
 stop_codex() (
-  local meta=$1 expected_session=$2 body='' code='' SNAPSHOT_LOCK=''
+  local meta=$1 expected_session=$2 body='' code='' runner SNAPSHOT_LOCK=''
   exit_binding_matches "$@" || return 1
   body=$(mktemp "${TMPDIR:-/tmp}/fm-omnigent-stop.XXXXXX") || return 1
   trap 'rm -f -- "$body"; [ -z "$SNAPSHOT_LOCK" ] || fm_lock_release "$SNAPSHOT_LOCK"' EXIT
@@ -875,21 +996,29 @@ stop_codex() (
   exit_binding_matches "$@" || return 1
   session_snapshot "$body" || return 1
   [ "$code" = 200 ] || return 1
-  jq -se --arg id "$expected_session" 'length == 1 and (.[0] |
-    .id == $id and .labels["omnigent.wrapper"] == "codex-native-ui" and
-    .runner_online == true and .archived != true and .status != "failed")' "$body" >/dev/null || return 1
+  runner=$(jq -rse --arg id "$expected_session" 'select(length == 1) | .[0] |
+    select(.id == $id and .labels["omnigent.wrapper"] == "codex-native-ui" and
+      .runner_online == true and .archived != true and .status != "failed") |
+    .runner_id | select(type == "string" and test("^[A-Za-z0-9_-]{1,128}$"))' "$body") || return 1
   [ "$(fm_meta_get "$meta" harness)" = codex ] || return 1
   exit_binding_matches "$@" || return 1
   session_request POST '{"type":"stop_session","data":{}}' /events || return 1
   printf '%s' "$REQUEST_RESULT" | jq -e '.queued == false' >/dev/null || return 1
-  exit_binding_matches "$@"
+  fm_lock_release "$SNAPSHOT_LOCK"
+  SNAPSHOT_LOCK=''
+  # Save which runner acknowledged, so confirmation and every later process
+  # judge the same incarnation. An unsaved acknowledgement is not reported.
+  exit_binding_matches "$@" && stop_receipt_write "$meta" "$runner" false
 )
 
 confirm_exit() (
   local meta=$1 expected_session=$2 expected_server=$3 expected_gen=$4 body='' code='' health SNAPSHOT_LOCK=''
-  local native_stop=${5:-none}
+  local native_stop=${5:-none} runner=''
   [ -n "$expected_session" ] && [ -n "$expected_gen" ] || { echo unknown; return; }
   exit_binding_matches "$meta" "$expected_session" "$expected_server" "$expected_gen" || { echo unknown; return; }
+  if [ "$native_stop" = native-stop ]; then
+    runner=$(stop_receipt_runner "$meta") || { echo unknown; return; }
+  fi
   body=$(mktemp "${TMPDIR:-/tmp}/fm-omnigent-exit.XXXXXX") || { echo unknown; return; }
   trap 'rm -f -- "$body"; [ -z "$SNAPSHOT_LOCK" ] || fm_lock_release "$SNAPSHOT_LOCK"' EXIT
   snapshot_lock_acquire "$meta" 6 || { echo unknown; return; }
@@ -899,9 +1028,10 @@ confirm_exit() (
     [ "$(fm_meta_get "$meta" spawn_gen)" = "$expected_gen" ] || { echo unknown; return; }
   if [ "$code" = 404 ]; then echo dead; return; fi
   if [ "$code" != 200 ]; then echo unknown; return; fi
-  if ! jq -se --arg id "$expected_session" --arg stop "$native_stop" 'length == 1 and (.[0] |
+  if ! jq -se --arg id "$expected_session" --arg stop "$native_stop" --arg runner "$runner" 'length == 1 and (.[0] |
     .id == $id and (($stop == "none" and .runner_online == true) or
-      ($stop == "native-stop" and .runner_online == false and .labels["omnigent.wrapper"] == "codex-native-ui")) and .status == "idle" and
+      ($stop == "native-stop" and .runner_online == false and .runner_id == $runner and
+        .labels["omnigent.wrapper"] == "codex-native-ui")) and .status == "idle" and
     .active_response_id == null and .archived != true)' "$body" >/dev/null 2>&1; then
     echo unknown
     return
@@ -914,6 +1044,13 @@ confirm_exit() (
   [ "$(fm_meta_get "$meta" omnigent_session)" = "$expected_session" ] &&
     [ "$(fm_meta_get "$meta" omnigent_server)" = "$expected_server" ] &&
     [ "$(fm_meta_get "$meta" spawn_gen)" = "$expected_gen" ] || { echo unknown; return; }
+  if [ "$native_stop" = native-stop ]; then
+    # Complete the receipt outside the snapshot lock and before the caller can
+    # report success: a stop that cannot be saved is not claimed.
+    fm_lock_release "$SNAPSHOT_LOCK"
+    SNAPSHOT_LOCK=''
+    stop_receipt_write "$meta" "$runner" true || { echo unknown; return; }
+  fi
   echo dead
 )
 
@@ -1394,7 +1531,7 @@ OP=${1:---help}
 shift || true
 case "$OP" in
   launch-fields) [ "$#" -eq 0 ] || fail 'launch-fields reads stdin'; launch_fields; exit ;;
-  archive|retire|reconcile-retirements|_retry-retirement)
+  archive|retire|reconcile-retirements|_retry-retirement|_stop-codex|_confirm-exit)
     # shellcheck source=bin/fm-omnigent-retirement-lib.sh
     . "$SCRIPT_DIR/fm-omnigent-retirement-lib.sh"
     ;;
@@ -1435,11 +1572,25 @@ if [ "$OP" = start ]; then
   case "$HARNESS" in claude|codex) ;; *) fail 'start supports Claude and Codex primaries' ;; esac
   [ "$#" -eq 0 ] || fail 'start takes only the primary harness'
 fi
+# A task-bound launch records its attempt before anything can create a
+# session. Leaving before the runtime is executed turns that record into the
+# never-attempted receipt, naming this launcher and the boundary that failed.
+LAUNCH_BOUNDARY=
+if [ "$OP" = run ] && [ "$DRY_RUN" = 0 ] && [ -n "${FM_OMNIGENT_RECORD_META:-}" ]; then
+  # shellcheck source=bin/fm-wake-lib.sh
+  . "$SCRIPT_DIR/fm-wake-lib.sh"
+  LAUNCHER_PID=$$
+  LAUNCHER_START=$(fm_pid_start_time "$$") || fail 'cannot identify launch process'
+  launch_attempt create-possible || fail 'cannot record this launch attempt'
+  LAUNCH_BOUNDARY=upgrade-window
+  trap '[ -z "$LAUNCH_BOUNDARY" ] || launch_attempt "never-attempted:$LAUNCH_BOUNDARY" || true' EXIT
+fi
 if [ "$OP" != check ]; then
   # shellcheck source=bin/fm-upgrade-window-lib.sh
   . "$SCRIPT_DIR/fm-upgrade-window-lib.sh"
   fm_upgrade_window_gate "the Omnigent $HARNESS launch" "${FM_STATE_OVERRIDE:-${FM_HOME:-${SCRIPT_DIR%/bin}}/state}" || exit 75
 fi
+[ -z "$LAUNCH_BOUNDARY" ] || LAUNCH_BOUNDARY=preflight
 if [ "$OP" = run ] && [ -n "${FM_OMNIGENT_PREFLIGHT:-}" ]; then
   PREFLIGHT_STARTED=$(fm_timing_now_ms)
   PREFLIGHT_DEADLINE=$((PREFLIGHT_STARTED + 10000))
@@ -1460,6 +1611,7 @@ else
   resolve_service
 fi
 [ "$OP" != check ] || exit 0
+[ -z "$LAUNCH_BOUNDARY" ] || LAUNCH_BOUNDARY=launch-setup
 ARGS=("$HARNESS" --server "$SERVER")
 [ "$HARNESS" != claude ] || ARGS+=(--use-native-config)
 # These names belong to Firstmate's existing launch contract. Never forward
@@ -1576,8 +1728,13 @@ export FM_OMNIGENT_ATTACH_START
 # signals and native exit status retain the existing transport owner.
 # shellcheck source=bin/fm-upgrade-window-lib.sh
 . "$SCRIPT_DIR/fm-upgrade-window-lib.sh"
+[ -z "$LAUNCH_BOUNDARY" ] || LAUNCH_BOUNDARY=upgrade-window
 fm_upgrade_window_gate "the Omnigent $HARNESS launch" "${FM_STATE_OVERRIDE:-${FM_HOME:-${SCRIPT_DIR%/bin}}/state}" \
   "${FM_OMNIGENT_SERVER:-}" || exit 75
+# From here the runtime may create a session: the generation stays
+# create-possible until a session identity replaces that record.
+LAUNCH_BOUNDARY=
+trap - EXIT
 exec env ${CLIENT_ENV[@]+"${CLIENT_ENV[@]}"} LC_ALL="$client_locale" "$OMNIGENT_BIN" "${ARGS[@]}" -- "${REST[@]+${REST[@]}}" \
   2> >(python3 "$SCRIPT_DIR/fm-omnigent-title.py" --server "$SERVER" --harness "$HARNESS" \
     --title "$TITLE" --started "$TITLE_STARTED" --launcher "$SCRIPT_DIR/fm-omnigent.sh")

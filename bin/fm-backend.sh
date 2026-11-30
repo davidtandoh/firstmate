@@ -1553,7 +1553,9 @@ fm_backend_agent_state() {  # <backend> <target>
 # fm_backend_omnigent_agent_state: native-owner overlay for wrapped workers.
 # The pane proves only attach-client state. The session probe owns native
 # absence proof; disconnected/unreadable sessions remain unknown even after
-# the attach endpoint disappears. An unbound wrapped launch is also unknown.
+# the attach endpoint disappears, and so does an unbound wrapped launch,
+# unless a fresh probe finds this incarnation's saved stop or never-attempted
+# receipt (bin/fm-omnigent.sh header).
 # Recovery readers require fresh reads; --cached shares supervision snapshots.
 fm_backend_omnigent_agent_state() {  # <pane agent state> <task meta> [--cached]
   local state=$1 meta=$2 probe

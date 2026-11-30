@@ -36,6 +36,14 @@ The isolated API fixtures exercise the [Codex native-stop boundary](../omnigent.
 They also cover a rejected stop, an invalid acknowledgement, an unchanged native owner, an active response after acknowledgement, a server that becomes unreachable after attach exit, and refusal to send a stop event for a foreign session, server, generation, or wrapper.
 These fixtures exercise the protocol through the shared lifecycle executable; they do not claim a live Codex or Herdr stop.
 
+On 2026-11-30, with Bash `5.3.20(1)-release`, `bash tests/fm-omnigent.test.sh --stop-proof` and `bash tests/fm-control-relaunch.test.sh --stop-proof` returned exit 0.
+They select the fixture regressions for [saved stop proof](../omnigent.md#saved-stop-proof) and [launches that never reach the runtime](../omnigent.md#launches-that-never-reach-the-runtime).
+The cases run a standalone exit followed by a separate cleanup or relaunch command on tmux, and a separate relaunch on the fake Herdr adapter.
+They also cover archive success and failure, a lost stop acknowledgement, a receipt that cannot be saved, and each mismatched generation, session, server, home, runner, wrapper, response, attach client, and receipt shape.
+The launch cases cover a failure before the runtime, a launch that reached the runtime without a session record, a late session identity, a changed generation, an unsafe receipt, and a launcher that is still running.
+On the same date, exact-session reads on the managed service (Omnigent `0.23.0`, `37fa5572`) returned a `runner_id` of the form `runner_token_<32 hex>` both for a running worker with `runner_online=true` and for a stopped Codex worker with `runner_online=false` and `status=idle`.
+These are fixture results plus two read-only observations; they do not claim a live Codex stop, a live Herdr endpoint, or a runner restart.
+
 `FM_CODEX_NOTIFY_LIVE=1 bash tests/fm-codex-notify-live-e2e.test.sh` runs its wrapped mode against a scratch Omnigent server with its own config, data, and database, started from the managed executable with every inherited `OMNIGENT_*` and `OTEL_*` variable removed.
 It starts the scratch host before launching, because a cold host missed the wrapper's 30-second connect window on a loaded machine.
 On 2026-10-30, with Codex `0.166.0` and Omnigent `0.20.0` (`bbda8af3`), it reported `ok` for both direct and wrapped modes and exited 0.
