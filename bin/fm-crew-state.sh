@@ -363,7 +363,10 @@ if [ "$(meta_value omnigent)" = on ] && [ -n "$(meta_value omnigent_launch_deadl
   LAUNCH_REASON=$(printf '%s' "$LAUNCH_RESULT" | jq -r .reason)
   case "$LAUNCH_OUTCOME" in
     launch-pending) emit unknown omnigent "launch-pending: $LAUNCH_REASON" ;;
-    failed) emit failed omnigent "launch failed: $LAUNCH_REASON (session retained for recovery)" ;;
+    failed)
+      [ "$LAUNCH_REASON" != never-attempted ] \
+        || emit failed omnigent 'launch failed: never-attempted (no session was created)'
+      emit failed omnigent "launch failed: $LAUNCH_REASON (session retained for recovery)" ;;
     started) ;;
     *) emit unknown omnigent 'launch readiness unreadable' ;;
   esac
