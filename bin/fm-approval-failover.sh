@@ -64,7 +64,12 @@ case "$HARNESS" in
   claude) SETTING=claude-permission-mode; FALLBACK=auto ;;
   *) echo 'error: managed approval failover supports only Codex and Claude' >&2; exit 1 ;;
 esac
-[ "$(fm_backend_of_meta "$META")" != t3code ] || {
+APPROVAL_BACKEND=$(fm_backend_of_meta "$META")
+[ "$APPROVAL_BACKEND" != omnigent ] || {
+  echo 'error: backend=omnigent cannot relaunch into a different permission posture; handle the prompt in Omnigent' >&2
+  exit 1
+}
+[ "$APPROVAL_BACKEND" != t3code ] || {
   echo "error: backend=t3code already runs $HARNESS at T3's full-access runtime mode and cannot honor config/$SETTING=$FALLBACK; approve the pending request in T3 Code itself or choose another backend; nothing changed" >&2
   exit 1
 }

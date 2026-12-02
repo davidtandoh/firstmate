@@ -1132,14 +1132,14 @@ fm_busy_launch_prompt_parked() {  # <harness>
 fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   local backend=$1 target=$2 harness=$3 id=$4 state=$5 tail40=${6-}
   local out rc r_state r_source native log
-  # t3code first: the T3 server reports the session status for claude and
-  # codex alike. Native uncertainty must not fall through to a stale idle
+  # Session providers report native status for Claude and Codex.
+  # Native uncertainty must not fall through to a stale idle
   # record or a harness-specific fallback.
-  if [ "$backend" = t3code ] && command -v fm_backend_busy_state >/dev/null 2>&1; then
+  if { [ "$backend" = t3code ] || [ "$backend" = omnigent ]; } && command -v fm_backend_busy_state >/dev/null 2>&1; then
     native=$(fm_backend_busy_state "$backend" "$target" 2>/dev/null || true)
     case "$native" in
       busy|idle|unknown)
-        printf '%s t3code-native' "$native"
+        printf '%s %s-native' "$native" "$backend"
         return 0
         ;;
     esac
@@ -1339,7 +1339,7 @@ fm_busy_is_busy() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
   local verdict
   verdict=$(fm_busy_classify "$@")
   case "$verdict" in
-    busy\ *|unknown\ t3code-native) return 0 ;;
+    busy\ *|unknown\ t3code-native|unknown\ omnigent-native) return 0 ;;
     *) return 1 ;;
   esac
 }

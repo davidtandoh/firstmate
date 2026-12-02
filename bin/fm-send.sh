@@ -1368,7 +1368,9 @@ else
     # a plain rerun mints a new
     # correlation, so its text and request id differ, and the armed attempt
     # refuses a resend of this one.
-    if [ -n "$PENDING_REPLY_CORR" ]; then
+    if [ "$TARGET_BACKEND" = omnigent ]; then
+      echo "fm-send: delivery to $T is unconfirmed. Verify the Omnigent transcript before any resend. A retry can duplicate the message." >&2
+    elif [ -n "$PENDING_REPLY_CORR" ]; then
       echo "fm-send: delivery to $T is unconfirmed (verdict=unconfirmed: the $TARGET_BACKEND outcome is unproven, a lost reply or an error that can follow a commit; tried $RESOLUTION_TRIED); do not resend - a rerun mints a new pending-reply correlation and would deliver twice; correlation $PENDING_REPLY_CORR stays armed, so verify with fm-peek.sh and let its reply or the watcher's reconciliation settle it" >&2
     else
       echo "fm-send: delivery to $T is unconfirmed (verdict=unconfirmed: the $TARGET_BACKEND outcome is unproven, a lost reply or an error that can follow a commit; tried $RESOLUTION_TRIED); verify with fm-peek.sh, and resend only the identical text, which reuses its request id" >&2

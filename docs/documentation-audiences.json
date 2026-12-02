@@ -462,6 +462,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/omnigent-backend.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/orca-backend.md",
       "audience": "operator-current"
     },

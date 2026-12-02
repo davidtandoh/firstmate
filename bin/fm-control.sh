@@ -418,9 +418,9 @@ fm_control_harness_supported "$HARNESS" \
 FM_COMPOSER_HARNESS=$HARNESS
 
 fm_backend_validate "$BACKEND" || exit 1
-if [ "$BACKEND" = t3code ]; then
-  fm_backend_runtime_check t3code || exit 1
-fi
+case "$BACKEND" in
+  t3code|omnigent) fm_backend_runtime_check "$BACKEND" || exit 1 ;;
+esac
 
 # --- shared helpers ---------------------------------------------------------
 

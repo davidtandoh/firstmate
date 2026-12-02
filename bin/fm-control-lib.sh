@@ -348,7 +348,7 @@ fm_control_backend_supports_key() {  # <backend> <key>
     orca)
       case "$key" in Enter|C-c) return 0 ;; esac
       ;;
-    t3code)
+    t3code|omnigent)
       case "$key" in Escape|Enter|C-c) return 0 ;; esac
       ;;
   esac
@@ -363,7 +363,7 @@ fm_control_backend_supports_key() {  # <backend> <key>
 # unprovable transition as success.
 fm_control_backend_state_verified() {  # <backend>
   case "${1-}" in
-    tmux|herdr|rex|t3code) return 0 ;;
+    tmux|herdr|rex|t3code|omnigent) return 0 ;;
   esac
   return 1
 }

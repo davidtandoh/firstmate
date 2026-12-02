@@ -28,7 +28,7 @@
 # and rejects late, retired or superseded generations. No lifecycle action runs.
 # Its lock wait uses the remaining readiness budget, capped at 360 seconds;
 # it rechecks generation, retirement and expiry after acquiring the lock.
-# mode: config/omnigent (auto|on, absent=auto) can force wrapping; otherwise
+# mode: config/omnigent (auto|on|off, absent=auto) can force or disable wrapping; otherwise
 # OMNIGENT=1 enables wrapping before inherited FM_OMNIGENT (on|off).
 # Invalid input refuses.
 # check/start and unbound run resolve the local Kit's serve status afresh,
@@ -1101,9 +1101,9 @@ mode() {
     [ "${#value}" -le 64 ] || fail "oversized policy file: $file"
   fi
   case "$value" in
-    on) echo on ;;
+    on|off) printf '%s\n' "$value" ;;
     auto) if [ "${OMNIGENT:-}" = 1 ]; then echo on; elif [ -n "$inherited" ]; then printf '%s\n' "$inherited"; else echo off; fi ;;
-    *) fail "expected auto or on in $file" ;;
+    *) fail "expected auto, on, or off in $file" ;;
   esac
 }
 

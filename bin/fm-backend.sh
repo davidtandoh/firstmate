@@ -55,7 +55,7 @@
 # `backend=tmux` for a default-backend task, so existing and newly spawned
 # default-path metas stay byte-identical. Only a task spawned on a non-tmux
 # spawn-capable backend, currently herdr, zellij, orca, cmux, paseo, rex, or
-# t3code, tern, or hc, carries an explicit `backend=` line.
+# t3code, omnigent, tern, or hc, carries an explicit `backend=` line.
 #
 # Event-source framing (herdr-addendum "Events as the core abstraction"): a
 # backend's supervision surface is conceptually an EVENT SOURCE - it produces
@@ -100,8 +100,8 @@ FM_BACKEND_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # codex-app remains deliberately absent; see docs/codex-app-backend.md.
 # hc is EXPERIMENTAL and spawn-capable, session-provider-only like tmux
 # (docs/hc-backend.md).
-FM_BACKEND_KNOWN="tmux herdr zellij orca cmux paseo rex t3code tern hc"
-FM_BACKEND_SPAWN="tmux herdr zellij orca cmux paseo rex t3code tern hc"
+FM_BACKEND_KNOWN="tmux herdr zellij orca cmux paseo rex t3code omnigent tern hc"
+FM_BACKEND_SPAWN="tmux herdr zellij orca cmux paseo rex t3code omnigent tern hc"
 
 # fm_backend_list_contains: whitespace-delimited membership without relying on
 # shell word splitting. fm-backend.sh is normally sourced by bash scripts, but
@@ -460,13 +460,19 @@ fm_backend_explicit_name() {
 # signal prints the same class of notice; a live app-terminal candidate that
 # cannot select (no usable toolchain) is not a detection, and a notice names
 # the missing piece instead of switching.
-# Paseo and tern are never auto-detected, so they only ever come out of this
-# function from FM_BACKEND or config/backend.
+# Paseo, T3 Code, Omnigent and Tern are never auto-detected.
+# A caller that already read explicit selection uses the same snapshot with
+# fm_backend_resolve_selected. An empty explicit name means detection.
 fm_backend_resolve() {
+  fm_backend_resolve_selected "$(fm_backend_explicit_name || true)"
+}
+
+fm_backend_resolve_selected() {  # <explicit-name>
   local marker toolchain
   FM_BACKEND_DETECTED=""
   FM_BACKEND_DETECT_SIGNAL=""
-  FM_BACKEND_RESOLVED=$(fm_backend_explicit_name) && return 0
+  FM_BACKEND_RESOLVED=$1
+  [ -z "$FM_BACKEND_RESOLVED" ] || return 0
   if fm_backend_detect >/dev/null; then
     FM_BACKEND_RESOLVED=$FM_BACKEND_DETECTED
     case "$FM_BACKEND_RESOLVED" in
@@ -548,6 +554,7 @@ fm_backend_required_tools() {  # <backend>
     tern)   printf '%s' 'tern jq treehouse' ;;
     hc)     printf '%s' 'hc jq treehouse' ;;
     orca)   printf '%s' 'orca' ;;
+    omnigent) printf '%s' 'python3 jq treehouse node' ;;
     t3code) printf '%s' 'node treehouse' ;;
     *) return 1 ;;
   esac
@@ -611,6 +618,10 @@ fm_backend_target_of_meta() {  # <meta-file>
     terminal=$(fm_meta_get "$meta" t3_thread_id)
     [ -n "$terminal" ] && { printf '%s' "$terminal"; return 0; }
   fi
+  if [ "$backend" = omnigent ]; then
+    fm_backend_meta_exact_value "$meta" omnigent_target
+    return $?
+  fi
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] && printf '%s' "$window"
 }
@@ -636,6 +647,13 @@ fm_backend_endpoint_atom_valid() {  # <value>
   case "$1" in
     ''|*[!A-Za-z0-9._@%+-]*) return 1 ;;
   esac
+}
+
+# The origin is part of the task endpoint, never inferred from current config.
+fm_backend_omnigent_target_valid() {  # <origin>#<session-id>
+  local origin=${1%#*} session=${1##*#}
+  [ "$origin" != "$1" ] && [[ "$session" =~ ^[A-Za-z0-9_-]{1,128}$ ]] &&
+    [[ "$origin" =~ ^https?://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?$ ]]
 }
 
 # An Orca worktree id is the composite `<orca id>::<absolute worktree path>`
@@ -876,6 +894,15 @@ fm_backend_validate_task_endpoint() {  # <meta-file> <task-id>
         return 1
       fi
       ;;
+    omnigent)
+      terminal=$(fm_backend_meta_exact_value "$meta" omnigent_target) || terminal=
+      if [ "$binding" != "$id" ] || [ "$window" != "fm-$id" ] ||
+        ! fm_backend_omnigent_target_valid "$terminal"; then
+        echo "REFUSED: Omnigent endpoint metadata for task $id is malformed or inconsistent; preserving task state." >&2
+        return 1
+      fi
+      window=$terminal
+      ;;
     t3code)
       [ "$binding" = "$id" ] || {
         echo "REFUSED: T3 endpoint metadata for task $id lacks an exact task binding; preserving task state." >&2
@@ -957,7 +984,7 @@ fm_backend_meta_for_window() {  # <target> <state-dir>
         case "$line" in
           window=*) window=${line#*=} ;;
           terminal=*) terminal=${line#*=} ;;
-          t3_thread_id=*) thread=${line#*=} ;;
+          t3_thread_id=*|omnigent_target=*) thread=${line#*=} ;;
         esac
       done < "$meta" 2>/dev/null || true
     fi
@@ -1053,6 +1080,9 @@ fm_backend_source() {  # <name>
     t3code)
       set -- fm-composer-lib.sh fm-transition-lib.sh
       ;;
+    omnigent)
+      set -- fm-composer-lib.sh
+      ;;
     tern)
       set -- fm-backend-hometag-lib.sh fm-composer-lib.sh fm-timeout-lib.sh fm-agent-process-lib.sh fm-session-lock-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-cursor-lib.sh
       ;;
@@ -1123,6 +1153,13 @@ fm_backend_source() {  # <name>
         # shellcheck source=/dev/null
         . "$adapter" || return 1
         _FM_BACKEND_T3CODE_SOURCED=1
+      fi
+      ;;
+    omnigent)
+      if [ -z "${_FM_BACKEND_OMNIGENT_SOURCED:-}" ]; then
+        # shellcheck source=/dev/null
+        . "$adapter" || return 1
+        _FM_BACKEND_OMNIGENT_SOURCED=1
       fi
       ;;
     tern)
@@ -1214,6 +1251,7 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
     paseo) fm_backend_paseo_capture "$@" ;;
     rex) fm_backend_rex_capture "$@" ;;
     t3code) fm_backend_t3code_capture "$@" ;;
+    omnigent) fm_backend_omnigent_capture "$@" ;;
     tern) fm_backend_tern_capture "$@" ;;
     hc) fm_backend_hc_capture "$@" ;;
     *) echo "error: no capture implementation for backend '$backend'" >&2; return 1 ;;
@@ -1270,6 +1308,7 @@ fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
     paseo) fm_backend_paseo_send_key "$@" ;;
     rex) fm_backend_rex_send_key "$@" ;;
     t3code) fm_backend_t3code_send_key "$@" ;;
+    omnigent) fm_backend_omnigent_send_key "$@" ;;
     tern) fm_backend_tern_send_key "$@" ;;
     hc) fm_backend_hc_send_key "$@" ;;
     *) echo "error: no send-key implementation for backend '$backend'" >&2; return 1 ;;
@@ -1315,6 +1354,7 @@ fm_backend_send_text_submit() {  # <backend> <target> <text> <retries> <enter-sl
     paseo) fm_backend_paseo_send_text_submit "$@" || rc=$? ;;
     rex) fm_backend_rex_send_text_submit "$@" || rc=$? ;;
     t3code) fm_backend_t3code_send_text_submit "$@" || rc=$? ;;
+    omnigent) fm_backend_omnigent_send_text_submit "$@" || rc=$? ;;
     tern) fm_backend_tern_send_text_submit "$@" || rc=$? ;;
     hc) fm_backend_hc_send_text_submit "$@" || rc=$? ;;
     *) echo "error: no send-text implementation for backend '$backend'" >&2; rc=1 ;;
@@ -1352,6 +1392,7 @@ fm_backend_kill() {  # <backend> <target>
     paseo) fm_backend_paseo_kill "$@" ;;
     rex) fm_backend_rex_kill "$@" ;;
     t3code) fm_backend_t3code_kill "$1" ;;
+    omnigent) fm_backend_omnigent_kill "$1" ;;
     tern) fm_backend_tern_kill "$@" ;;
     hc) fm_backend_hc_kill "$@" ;;
     *) echo "error: no kill implementation for backend '$backend'" >&2; return 1 ;;
@@ -1393,6 +1434,7 @@ fm_backend_busy_state() {  # <backend> <target>
     herdr) fm_backend_herdr_busy_state "$@" ;;
     rex) fm_backend_rex_busy_state "$@" ;;
     t3code) fm_backend_t3code_busy_state "$@" ;;
+    omnigent) fm_backend_omnigent_busy_state "$@" ;;
     tern) fm_backend_tern_busy_state "$@" ;;
     hc) fm_backend_hc_busy_state "$@" ;;
     *) printf 'unknown' ;;
@@ -1424,6 +1466,7 @@ fm_backend_composer_state() {  # <backend> <target> [expected-label] -> empty|pe
     rex) fm_backend_rex_composer_state "$@" ;;
     zellij) fm_backend_zellij_composer_state "$@" ;;
     t3code) fm_backend_t3code_composer_state "$@" ;;
+    omnigent) fm_backend_omnigent_composer_state "$@" ;;
     tern) fm_backend_tern_composer_state "$@" ;;
     hc) fm_backend_hc_composer_state "$@" ;;
     *) printf 'unknown' ;;
@@ -1492,6 +1535,10 @@ fm_backend_target_exists() {  # <backend> <target> [expected-label]
       fm_backend_source t3code || return 1
       fm_backend_t3code_target_exists "$target"
       ;;
+    omnigent)
+      fm_backend_source omnigent || return 1
+      fm_backend_omnigent_target_exists "$target"
+      ;;
     tern)
       fm_backend_source tern || return 1
       fm_backend_tern_target_ready "$target" "$expected_label"
@@ -1544,6 +1591,7 @@ fm_backend_agent_state() {  # <backend> <target>
     herdr) fm_backend_herdr_agent_state "$target" ;;
     rex) fm_backend_rex_agent_state "$target" ;;
     t3code) fm_backend_t3code_agent_state "$target" ;;
+    omnigent) fm_backend_omnigent_agent_state "$target" ;;
     tern) fm_backend_tern_agent_state "$target" ;;
     hc) fm_backend_hc_agent_state "$target" ;;
     *) printf 'unverified' ;;
@@ -1706,6 +1754,7 @@ fm_backend_runtime_check() {  # <backend>
   case "$1" in
     orca) fm_backend_orca_runtime_check ;;
     t3code) fm_backend_t3code_runtime_check ;;
+    omnigent) fm_backend_omnigent_runtime_check ;;
     *) return 0 ;;
   esac
 }
@@ -1714,6 +1763,7 @@ fm_backend_validate_harness() {  # <backend> <harness>
   fm_backend_source "$1" || return 1
   case "$1" in
     t3code) fm_backend_t3code_validate_harness "$2" ;;
+    omnigent) fm_backend_omnigent_validate_harness "$2" ;;
     *) return 0 ;;
   esac
 }

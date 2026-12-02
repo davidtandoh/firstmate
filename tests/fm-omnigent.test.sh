@@ -58,7 +58,7 @@ mode() { env -u FM_OMNIGENT -u OMNIGENT "$OMNI" mode "$TMP_ROOT/config"; }
 [ "$(OMNIGENT=1 "$OMNI" mode "$TMP_ROOT/config")" = on ] || fail 'verified Omnigent marker must enable wrapping'
 printf 'off\n' > "$TMP_ROOT/config/omnigent"
 for marker in 0 1; do
-  if OMNIGENT="$marker" "$OMNI" mode "$TMP_ROOT/config" > "$TMP_ROOT/error" 2>&1; then fail 'removed home opt-out accepted'; fi
+  [ "$(OMNIGENT="$marker" FM_OMNIGENT=on "$OMNI" mode "$TMP_ROOT/config")" = off ] || fail 'explicit home opt-out did not win'
 done
 printf 'on\n' > "$TMP_ROOT/config/omnigent"
 [ "$(mode)" = on ] || fail 'home opt-in must work without detection'

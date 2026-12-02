@@ -405,7 +405,7 @@ family_for_basename() {
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
-    fm-backend-t3code.test.sh|fm-t3-mcp.test.sh|fm-tmux-agent-liveness.test.sh|\
+    fm-backend-t3code.test.sh|fm-backend-omnigent.test.sh|fm-t3-mcp.test.sh|fm-tmux-agent-liveness.test.sh|\
     fm-control.test.sh|fm-control-relaunch.test.sh|\
     fm-herdr-session-cleanup.test.sh|fm-send-resolve-key.test.sh|fm-send-strict.test.sh|\
     fm-send-inbox.test.sh|fm-spawn-batch.test.sh|\
@@ -714,15 +714,14 @@ is_proven_isolated_script() {
 # and other unproven work stays here. Derived rather than enumerated so a newly added test
 # lands here by default instead of falling out of every lane.
 list_portable_serial() {
-  local s base fam
+  local s fam proven_paths
+  proven_paths=$(list_proven_isolated) || return 1
+  proven_paths=$'\n'"$proven_paths"$'\n'
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    base=$(basename "$s")
-    fam=$(family_for_basename "$base")
+    case "$proven_paths" in *$'\n'"$s"$'\n'*) continue ;; esac
+    fam=$(family_for_basename "${s##*/}")
     if [ "$fam" = "real-herdr-gated" ]; then
-      continue
-    fi
-    if is_proven_isolated_script "$s"; then
       continue
     fi
     printf '%s\n' "$s"
@@ -1107,10 +1106,11 @@ portable_serial_assignments() {
     loads[best]=$((best_load + ms))
     printf '%s\t%s\n' "$best" "$script"
   done < <(
-    while IFS= read -r script; do
-      [ -n "$script" ] || continue
-      printf '%s\t%s\n' "$(portable_serial_weight_for "$script")" "$script"
-    done < <(list_portable_serial) | LC_ALL=C sort -t$'\t' -k1,1nr -k2,2
+    awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+      NR == FNR { if (NF) { hint[$1] = $2 }; next }
+      NF { printf "%s\t%s\n", ($1 in hint) ? hint[$1] : fallback, $1 }
+    ' <(portable_serial_weight_hints) <(list_portable_serial) |
+      LC_ALL=C sort -t$'\t' -k1,1nr -k2,2
   )
 }
 
@@ -1579,6 +1579,9 @@ families_for_changed_path() {
     tests/fm-backend-herdr-eventwait.test.py)
       printf '%s\n' real-herdr-gated
       printf '%s\n' backend-dispatch
+      ;;
+    tests/fm-omnigent-api.test.py|bin/fm-omnigent-api.py|bin/backends/omnigent.sh)
+      printf '%s\n' "__script__:fm-backend-omnigent.test.sh"
       ;;
     tests/*.test.sh)
       # A single test file change selects only that script via basename family
