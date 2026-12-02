@@ -870,6 +870,7 @@ fm_lint_root_time_hints() {
   cat <<'EOF'
 bin/backends/cmux.sh 2334
 bin/backends/herdr.sh 15913
+bin/backends/omnigent.sh 500
 bin/backends/orca.sh 2033
 bin/backends/paseo.sh 11654
 bin/backends/rex.sh 14017
@@ -1142,6 +1143,7 @@ tests/fm-backend-rex-eventwait-smoke.test.sh 429
 tests/fm-backend-rex-smoke.test.sh 430
 tests/fm-backend-rex.test.sh 1932
 tests/fm-backend-t3code-live-e2e.test.sh 629
+tests/fm-backend-omnigent.test.sh 600
 tests/fm-backend-t3code-pr-tools-live-e2e.test.sh 681
 tests/fm-backend-t3code.test.sh 4539
 tests/fm-backend-tern-smoke.test.sh 278

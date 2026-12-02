@@ -250,6 +250,11 @@ deliver_interrupt() {
     printf '%s' "${cancel:-unconfirmed}"
     return 0
   fi
+  if [ "$BACKEND" = omnigent ]; then
+    fm_backend_omnigent_native_interrupt "$T" "$SETTLE_WAIT" \
+      || die "interrupt did not reach task $ID on $BACKEND"
+    return 0
+  fi
   prepare_interrupt_ack
   send_interrupt_keys
   if [ "$INTERRUPT_ARMED" = no ]; then
@@ -359,6 +364,20 @@ do_exit() {
   local OMNIGENT_NATIVE_STOP=0
   local OMNIGENT_EXIT_SESSION='' OMNIGENT_EXIT_SERVER='' OMNIGENT_EXIT_GEN=''
   require_state_verified_backend exit
+  if [ "$BACKEND" = omnigent ]; then
+    state=$(agent_state)
+    case "$state" in
+      dead) printf 'already-stopped' ;;
+      missing) printf 'endpoint-gone' ;;
+      alive)
+        fm_backend_omnigent_stop "$T" || die "task $ID's Omnigent owner stop was not confirmed"
+        retire_busy_incarnation
+        printf 'stopped'
+        ;;
+      *) die "task $ID's Omnigent endpoint reads '$state'; its owner cannot be verified" ;;
+    esac
+    return 0
+  fi
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
   if [ "$(fm_meta_get "$META" omnigent)" = on ]; then

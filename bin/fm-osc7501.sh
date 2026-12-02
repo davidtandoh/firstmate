@@ -594,7 +594,7 @@ osc_arm() { # --task --harness --backend --kind --state --config [--target] [--a
   # a pane without a writable tty can never report
   local dev=${FM_OSC7501_TTY:-/dev/tty}
   [ -w "$dev" ] || exit 0
-  case "$backend" in herdr | t3code) exit 0 ;; esac
+  case "$backend" in herdr | t3code | omnigent) exit 0 ;; esac
   osc_env_aware || exit 0
   FM_OSC_APP="firstmate-$harness"
   FM_OSC_APP="${FM_OSC_APP:0:$FM_OSC7501_APP_MAX}"

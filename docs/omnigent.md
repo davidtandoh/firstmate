@@ -1,5 +1,7 @@
 # Omnigent launch boundary
 
+This page describes wrapped launches. See [Omnigent backend](omnigent-backend.md) for direct sessions and standalone Herdr.
+
 ```mermaid
 flowchart LR
     primary[Firstmate session] --> spawn[fm-spawn: resolve native profile]

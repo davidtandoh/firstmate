@@ -137,12 +137,12 @@
 #   docs/cmux-backend.md and the app signals in docs/hc-backend.md),
 #   then tmux.
 #   Spawn-capable backends are the reference tmux adapter, verified herdr
-#   adapter, and experimental zellij, orca, cmux, paseo, rex, t3code, tern,
+#   adapter, and experimental zellij, orca, cmux, paseo, rex, t3code, omnigent, tern,
 #   and hc adapters. Orca owns both the task worktree and terminal, so ship/scout Orca
 #   spawns do not run treehouse get; cmux, paseo, rex, tern, and hc are session
 #   providers only, exactly like herdr/zellij, so they do. Auto-detected herdr
 #   and rex stay silent like tmux; auto-detected cmux and Herdr-app-driven hc
-#   print a loud stderr notice; zellij, orca, paseo, t3code, and tern are never
+#   print a loud stderr notice; zellij, orca, paseo, t3code, omnigent, and tern are never
 #   auto-detected (the paseo and tern markers, like bare hc markers, leak into
 #   every descendant process). An app-detected hc also records its signal in
 #   meta's backend_detect= line.
@@ -161,7 +161,7 @@
 #   launches a T3 thread on it, and sends the launch brief over T3's /mcp
 #   endpoint instead of typing into a pane; only claude and codex harnesses.
 #   The exports a pane would receive before launch travel as per-directory
-#   harness config instead (spawn_t3code_env_install).
+#   harness config instead (spawn_session_provider_env_install).
 #   A backend spawn refusal (missing dependency, version gate, unauthenticated
 #   socket, or unsupported secondmate mode) is terminal for that selected backend;
 #   callers must surface it instead of silently retrying another backend.
@@ -842,9 +842,6 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-# Resolve this session's launch transport before dispatch or endpoint creation.
-# The underlying harness/model/effort still own quota, hooks, and control.
-SPAWN_OMNIGENT_MODE=$("$SCRIPT_DIR/fm-omnigent.sh" mode "$CONFIG") || exit 1
 # shellcheck source=bin/fm-config-inherit-lib.sh
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
@@ -1750,11 +1747,14 @@ ORCA_ABORT_CLEANUP=0
 ORCA_WORKTREE_ID=
 ORCA_TERMINAL=
 T3CODE_ABORT_CLEANUP=0
-T3CODE_LEASED=0
+SESSION_PROVIDER_LEASED=0
 T3CODE_HOME_ENV=0
 T3CODE_CLAUDE_CHANNEL_WRITTEN=0
 T3CODE_CREATE_UNCERTAIN=0
 T3CODE_LAUNCH_UNCONFIRMED=0
+OMNIGENT_CREATE_UNCERTAIN=0
+OMNIGENT_ABORT_CLEANUP=0
+OMNIGENT_LAUNCH_UNCONFIRMED=0
 T3CODE_PROJECT_ID=
 T3CODE_MODEL_SELECTION=
 HERDR_LEASED=0
@@ -1938,8 +1938,8 @@ spawn_abort_cleanup() {
     # lost may have left a thread whose id never came back.
     T3CODE_CREATE_UNCERTAIN=0
     T3CODE_HOME_ENV=0
-    if [ "$T3CODE_LEASED" = 1 ]; then
-      T3CODE_LEASED=0
+    if [ "$SESSION_PROVIDER_LEASED" = 1 ]; then
+      SESSION_PROVIDER_LEASED=0
       echo "warning: the T3 thread launch for $ID did not report an outcome; the leased worktree $WT stays leased until any thread T3 bound to it is found in T3 Code and archived, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
     else
       echo "warning: the T3 thread launch for $ID did not report an outcome; find and archive any thread it left in T3 Code, then remove the $PROJ_ABS/config/t3code-token link this spawn added, before reusing its home" >&2
@@ -1948,8 +1948,8 @@ spawn_abort_cleanup() {
     T3CODE_ABORT_CLEANUP=0
     if ! fm_backend_kill t3code "$T"; then
       T3CODE_HOME_ENV=0
-      if [ "$T3CODE_LEASED" = 1 ]; then
-        T3CODE_LEASED=0
+      if [ "$SESSION_PROVIDER_LEASED" = 1 ]; then
+        SESSION_PROVIDER_LEASED=0
         local t3_env_files="$WT/.claude/settings.local.json"
         [ "$T3CODE_CLAUDE_CHANNEL_WRITTEN" != 1 ] || t3_env_files="$t3_env_files and $WT/CLAUDE.local.md"
         echo "warning: could not stop and archive T3 thread $T for $ID, so the leased worktree $WT stays leased; archive the thread in T3 Code, undo the T3 environment this spawn wrote with '$SCRIPT_DIR/fm-t3code-codex-env.sh cleanup $WT' and by removing $t3_env_files, then run 'treehouse return --force $WT' from $PROJ_ABS" >&2
@@ -1963,8 +1963,15 @@ spawn_abort_cleanup() {
     fm_backend_t3code_home_env_cleanup "$PROJ_ABS" \
       || echo "warning: could not remove the T3 environment this spawn wrote into $PROJ_ABS for $ID; remove it before the home runs again" >&2
   fi
-  if [ "$T3CODE_LEASED" = 1 ] && [ -n "${WT:-}" ]; then
-    T3CODE_LEASED=0
+  if [ "$OMNIGENT_CREATE_UNCERTAIN" = 1 ]; then
+    SESSION_PROVIDER_LEASED=0
+    echo "warning: Omnigent session creation for $ID is unconfirmed; keeping $WT leased. Inspect session $W on $OMNIGENT_DIRECT_SERVER before releasing the slot." >&2
+  elif [ "$OMNIGENT_ABORT_CLEANUP" = 1 ] && ! fm_backend_kill omnigent "$T"; then
+    SESSION_PROVIDER_LEASED=0
+    echo "warning: Omnigent did not confirm stopping $T for $ID; keeping $WT leased." >&2
+  fi
+  if [ "$SESSION_PROVIDER_LEASED" = 1 ] && [ -n "${WT:-}" ]; then
+    SESSION_PROVIDER_LEASED=0
     rm -f "$WT/.claude/settings.local.json" 2>/dev/null || true
     # Only a CLAUDE.local.md this spawn wrote: the channel install refuses one
     # already in the slot, and that one stays as found.
@@ -2432,6 +2439,21 @@ if [ "$RELAUNCH" -eq 0 ]; then
   spawn_refuse_if_away_spend_cap
   spawn_require_relocated_queued_work
 fi
+# Direct Omnigent is only selected explicitly or from the relaunch record.
+# Resolve it before invoking any wrapper command.
+SPAWN_EXPLICIT_BACKEND=
+if [ "$RELAUNCH" -eq 1 ]; then
+  SPAWN_EXPLICIT_BACKEND=$(fm_meta_get "$STATE/$ID.meta" backend)
+elif [ "$BACKEND_SET" -eq 1 ]; then
+  SPAWN_EXPLICIT_BACKEND=$BACKEND_ARG
+else
+  SPAWN_EXPLICIT_BACKEND=$(fm_backend_explicit_name || true)
+fi
+if [ "$SPAWN_EXPLICIT_BACKEND" = omnigent ]; then
+  SPAWN_OMNIGENT_MODE=off
+else
+  SPAWN_OMNIGENT_MODE=$("$SCRIPT_DIR/fm-omnigent.sh" mode "$CONFIG") || exit 1
+fi
 # Automatic secondmate recovery uses a fresh --secondmate spawn, while explicit
 # control uses --relaunch. Both retain the prior traced mode without requiring
 # the original supervisor process tree to survive.
@@ -2442,7 +2464,7 @@ if { [ "$RELAUNCH" -eq 1 ] || [ "$KIND" = secondmate ]; } && { [ -e "$STATE/$ID.
   }
   RECORDED_OMNIGENT=$(fm_meta_get "$STATE/$ID.meta" omnigent)
   case "$RECORDED_OMNIGENT" in
-    on) SPAWN_OMNIGENT_MODE=$(FM_OMNIGENT=on "$SCRIPT_DIR/fm-omnigent.sh" mode "$CONFIG") || exit 1 ;;
+    on) [ "$SPAWN_EXPLICIT_BACKEND" = omnigent ] || SPAWN_OMNIGENT_MODE=$(FM_OMNIGENT=on "$SCRIPT_DIR/fm-omnigent.sh" mode "$CONFIG") || exit 1 ;;
     '') ;;
     *) echo 'error: invalid recorded Omnigent launch mode' >&2; exit 1 ;;
   esac
@@ -2463,7 +2485,7 @@ if [ "$SPAWN_OMNIGENT_MODE" = on ]; then
 fi
 if [ -n "$SPAWN_OMNIGENT_SERVER" ]; then
   export FM_OMNIGENT_SERVER="$SPAWN_OMNIGENT_SERVER" FM_OMNIGENT_HOST="$SPAWN_OMNIGENT_HOST"
-else
+elif [ "$SPAWN_EXPLICIT_BACKEND" != omnigent ]; then
   unset FM_OMNIGENT_SERVER FM_OMNIGENT_HOST
 fi
 if [ "$SPAWN_OMNIGENT_MODE" = on ]; then
@@ -2472,6 +2494,10 @@ if [ "$SPAWN_OMNIGENT_MODE" = on ]; then
   fm_upgrade_window_gate "task $ID" "$STATE" || exit 75
 fi
 if [ "$KIND" = secondmate ]; then
+  if [ "$SPAWN_EXPLICIT_BACKEND" = omnigent ]; then
+    echo 'error: backend=omnigent supports ship and scout workers only' >&2
+    exit 1
+  fi
   if spawn_remote_secondmate "$ID"; then
     exit 0
   else
@@ -2487,15 +2513,10 @@ fi
 # window_backend/fm_backend_of_meta already treat an absent backend= as tmux),
 # so the default path's meta stays byte-identical.
 if [ "$RELAUNCH" -eq 0 ]; then
-  if [ "$BACKEND_SET" -eq 1 ]; then
-    BACKEND=$BACKEND_ARG
-    FM_BACKEND_DETECT_SIGNAL=""
-  else
-    # Called directly so the one detection that chose BACKEND also leaves
-    # FM_BACKEND_DETECT_SIGNAL for the meta's backend_detect= line below.
-    fm_backend_resolve
-    BACKEND=$FM_BACKEND_RESOLVED
-  fi
+  # Reuse the same explicit choice used to select wrapper mode. Any
+  # detection leaves its signal for the metadata provenance line below.
+  fm_backend_resolve_selected "$SPAWN_EXPLICIT_BACKEND"
+  BACKEND=$FM_BACKEND_RESOLVED
   if [ "$BACKEND" = t3code ] && [ "$SPAWN_OMNIGENT_MODE" = on ]; then
     echo "error: omnigent=on conflicts with backend=t3code; T3 Code cannot run the Omnigent wrapper" >&2
     exit 1
@@ -3936,6 +3957,29 @@ if [ "$CLAUDE_AUTO_SELECTED" = 1 ]; then
   fi
 fi
 
+if [ "$BACKEND" = omnigent ]; then
+  if [ "$RAW_LAUNCH" = 1 ] || [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
+    echo 'error: backend=omnigent starts its own harness and cannot apply a raw launch command or config/launch-env-allowlist' >&2
+    exit 1
+  fi
+  if [ "$HARNESS" = codex ] && [ -n "$WORKER_ACCOUNT" ]; then
+    echo 'error: backend=omnigent supports account routing for Claude only' >&2
+    exit 1
+  fi
+  command -v node >/dev/null 2>&1 || {
+    echo 'error: direct Omnigent spawn requires node to write its shared session-provider harness config' >&2
+    exit 1
+  }
+  omnigent_discovery_args=(--harness "$HARNESS")
+  if [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    omnigent_discovery_args+=(--claude-config-dir "$CLAUDE_CONFIG_DIR")
+  fi
+  OMNIGENT_DIRECT_STATUS=$(fm_backend_omnigent_api status "${omnigent_discovery_args[@]}") || exit 1
+  OMNIGENT_DIRECT_SERVER=$(printf '%s\n' "$OMNIGENT_DIRECT_STATUS" | jq -er '.server_url') || exit 1
+  OMNIGENT_DIRECT_HOST=$(printf '%s\n' "$OMNIGENT_DIRECT_STATUS" | jq -er '.host_id') || exit 1
+  OMNIGENT_DIRECT_ACCOUNT=$(printf '%s\n' "$OMNIGENT_DIRECT_STATUS" | jq -r '.account // ""') || exit 1
+fi
+
 if [ "$HARNESS" = claude ] && { [ "$RAW_LAUNCH" = 0 ] || [ -n "$WORKER_ACCOUNT" ]; }; then
   if ! CLAUDE_HOME_TRUST_WARNING=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-claude-home-trust.sh" \
     --account "${CLAUDE_CONFIG_DIR:-ordinary}" --problems-only); then
@@ -5291,6 +5335,24 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
   esac
 }
 
+# A session provider takes a durable lease without using a shell endpoint.
+spawn_lease_session_provider_slot() {
+  WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
+    echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
+    exit 1
+  }
+  [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
+  validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+  SESSION_PROVIDER_LEASED=1
+  freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || {
+    if [ "$?" -eq 2 ]; then
+      SESSION_PROVIDER_LEASED=0
+      echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
+    fi
+    exit 1
+  }
+}
+
 # Backlog preflight (bin/fm-backlog-transition-lib.sh). This spawn is about to
 # become the sole owner of the row's In-flight transition, so prove the row is
 # transitionable BEFORE any endpoint, worktree, or record exists: a refusal here
@@ -5780,6 +5842,10 @@ EOF
     fi
     T="$ORCA_TERMINAL"
     ;;
+  omnigent)
+    spawn_lease_session_provider_slot
+    T=$W
+    ;;
   t3code)
     # Validate the project policy before the first T3 or Treehouse mutation;
     # installation rechecks the actual leased worktree's configuration. A
@@ -5819,23 +5885,7 @@ EOF
         }
       T3CODE_CREATE_UNCERTAIN=0
     else
-      # A durable lease (bin/fm-home-seed.sh's pattern): there is no pane to run
-      # the interactive `treehouse get` in, and a slot a live T3 thread points at
-      # must never be handed on while that thread could re-create it.
-      WT=$(cd "$PROJ_ABS" && treehouse get --lease --lease-holder "$ID") || {
-        echo "error: treehouse get --lease failed to lease a worktree for $ID from $PROJ_ABS" >&2
-        exit 1
-      }
-      [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
-      validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
-      T3CODE_LEASED=1
-      freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || {
-        if [ "$?" -eq 2 ]; then
-          T3CODE_LEASED=0
-          echo "error: $WT stays leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS" >&2
-        fi
-        exit 1
-      }
+      spawn_lease_session_provider_slot
       T3CODE_CREATE_UNCERTAIN=1
       T=$(fm_backend_t3code_thread_create "$T3CODE_PROJECT_ID" "$W" \
         "$(git -C "$WT" branch --show-current 2>/dev/null || true)" "$WT" "$T3CODE_MODEL_SELECTION") || {
@@ -5955,9 +6005,8 @@ spawn_lease_herdr_slot() {
 # launch boundary and makes a dropped or ignored cwd change a refusal.
 spawn_enter_recorded_worktree() {
   [ "$KIND" = secondmate ] && return 0
-  # T3 starts the agent in the leased worktree its thread launch bound;
-  # there is no shell endpoint to receive a cd command.
-  [ "$BACKEND" = t3code ] && return 0
+  # Session providers bind the worktree when they launch the agent.
+  case "$BACKEND" in t3code|omnigent) return 0 ;; esac
   spawn_send_text_line "$WT_TARGET" "cd -- $(shell_quote "$WT")" || {
     echo "error: task $ID's endpoint could not be moved into its recorded worktree '$WT'; refusing to launch outside the copy holding its work" >&2
     exit 1
@@ -5970,7 +6019,7 @@ spawn_enter_recorded_worktree() {
 spawn_assert_agent_worktree() {
   local expected seen i last_poll=19 agent_status
   [ "$KIND" = secondmate ] && return 0
-  case "$BACKEND" in orca|t3code) return 0 ;; esac
+  case "$BACKEND" in orca|t3code|omnigent) return 0 ;; esac
   expected=$(real_path_or_raw "$WT")
   # The out-of-pane Herdr lease no longer waits for the new shell to process
   # treehouse get. Allow its former minute of startup tolerance here, and
@@ -6479,8 +6528,8 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   fi
   [ "$KIND" = secondmate ] || validate_spawn_worktree "relaunch" "$T"
 elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
-  # A t3code slot was leased and validated in its target branch above.
-  if [ "$BACKEND" = t3code ]; then
+  # Session-provider slots were leased and validated above.
+  if [ "$BACKEND" = t3code ] || [ "$BACKEND" = omnigent ]; then
     :
   elif [ "$BACKEND" = herdr ]; then
     spawn_lease_herdr_slot
@@ -6571,7 +6620,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     SPAWN_SLOT_CLAIMED=1
   fi
 fi
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code ]; then
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != t3code ] && [ "$BACKEND" != omnigent ]; then
   freshen_spawn_worktree_base "$WT" "$BASE_BRANCH" "$PROJ_ABS" "$MODE" || exit 1
 fi
 
@@ -6683,9 +6732,8 @@ exclude_path() {
   mkdir -p "$(dirname "$EXCL")"
   grep -qxF "$rel" "$EXCL" 2>/dev/null || echo "$rel" >>"$EXCL"
 }
-# spawn_t3code_env_install <harness> NAME=VALUE... - the t3code channel for the
-# exports a pane shell would receive before launch. T3 sets environment per
-# provider instance, never per thread, but each harness reads its own
+# spawn_session_provider_env_install <harness> NAME=VALUE... - the session-provider
+# channel for exports a pane shell would receive before launch. Each harness reads its own
 # per-directory config from the thread's cwd ($WT): Claude's
 # .claude/settings.local.json `env` block (merged into the file so the busy
 # hooks written above and a secondmate home's own env entries survive;
@@ -6726,7 +6774,20 @@ spawn_t3code_claude_channel_install() {
   T3CODE_CLAUDE_CHANNEL_WRITTEN=1
   exclude_path 'CLAUDE.local.md'
 }
-spawn_t3code_env_install() {
+spawn_session_provider_env_prepare() {
+  SESSION_PROVIDER_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
+  if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
+    SESSION_PROVIDER_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
+  fi
+  if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
+    SESSION_PROVIDER_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
+  fi
+  if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
+    SESSION_PROVIDER_ENV+=(AGENT_KIT_TASK_WORKER=1 "FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
+  fi
+}
+
+spawn_session_provider_env_install() {
   local harness=$1
   shift
   case "$harness" in
@@ -7724,9 +7785,56 @@ else
   fi
 fi
 
+if [ "$BACKEND" = omnigent ]; then
+  # Session creation can start the native agent. Install its worktree
+  # environment before the request and deliver the brief after publication.
+  spawn_session_provider_env_prepare
+  [ -z "$SPAWN_TRACEPARENT" ] || SESSION_PROVIDER_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")
+  spawn_session_provider_env_install "$HARNESS" "${SESSION_PROVIDER_ENV[@]}" || exit 1
+  omnigent_repo=
+  [ -z "${PROJ:-}" ] || omnigent_repo=$(basename -- "$PROJ")
+  omnigent_home=$(basename -- "$FM_HOME")
+  if [ "$KIND" = secondmate ]; then
+    omnigent_title="Secondmate · $ID"
+    omnigent_role=secondmate
+  elif [ -n "$omnigent_repo" ]; then
+    omnigent_title="$ID · $omnigent_repo [$KIND]"
+    omnigent_role=worker
+  else
+    omnigent_title="$ID [$KIND]"
+    omnigent_role=worker
+  fi
+  OMNIGENT_DIRECT_ARGS=(--server "$OMNIGENT_DIRECT_SERVER" --host-id "$OMNIGENT_DIRECT_HOST"
+    --harness "$HARNESS" --workspace "$WT" --title "$omnigent_title"
+    --label "firstmate.task=$ID" --label "fm_task=$ID" --label "fm_kind=$KIND"
+    --label "fm_home=$omnigent_home" --label "fm_role=$omnigent_role")
+  [ -z "$omnigent_repo" ] || OMNIGENT_DIRECT_ARGS+=(--label "fm_repo=$omnigent_repo")
+  [ -z "$MODEL" ] || [ "$MODEL" = default ] || OMNIGENT_DIRECT_ARGS+=(--model "$MODEL")
+  [ -z "$EFFORT" ] || [ "$EFFORT" = default ] || OMNIGENT_DIRECT_ARGS+=(--effort "$EFFORT")
+  if [ "$HARNESS" = claude ]; then
+    [ -z "$OMNIGENT_DIRECT_ACCOUNT" ] || OMNIGENT_DIRECT_ARGS+=(--account "$OMNIGENT_DIRECT_ACCOUNT")
+    case "$CLAUDE_PERMISSION_MODE" in
+      auto) OMNIGENT_DIRECT_ARGS+=(--permission-mode auto --launch-arg=--permission-mode --launch-arg=auto) ;;
+      bypass) OMNIGENT_DIRECT_ARGS+=(--permission-mode bypassPermissions --launch-arg=--dangerously-skip-permissions) ;;
+    esac
+    OMNIGENT_DIRECT_ARGS+=(--launch-arg=--append-system-prompt "--launch-arg=$(spawn_claude_task_channel_statement)")
+  else
+    # The Codex posture is a fixed internal list of separate flags.
+    read -r -a omnigent_codex_flags <<< "$CODEX_APPROVAL_FLAG"
+    for omnigent_arg in "${omnigent_codex_flags[@]}"; do
+      OMNIGENT_DIRECT_ARGS+=("--launch-arg=$omnigent_arg")
+    done
+  fi
+  OMNIGENT_CREATE_UNCERTAIN=1
+  T=$(fm_backend_omnigent_session_create "${OMNIGENT_DIRECT_ARGS[@]}") || exit 1
+  fm_backend_omnigent_target_valid "$T" || exit 1
+  OMNIGENT_CREATE_UNCERTAIN=0
+  OMNIGENT_ABORT_CLEANUP=1
+fi
+
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
-[ "$BACKEND" = t3code ] && META_WINDOW=$W
+case "$BACKEND" in t3code|omnigent) META_WINDOW=$W ;; esac
 SPAWN_META_PATH="$STATE/$ID.meta"
 if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
   SPAWN_META_LOCK=$(fm_meta_lock_path "$STATE/$ID.meta") || exit 1
@@ -7842,6 +7950,10 @@ preserve_relaunch_meta() {
     echo "rex_session_id=$FM_REX_TASK_SESSION_ID"
     echo "rex_window_id=$FM_REX_TASK_WINDOW_ID"
     echo "rex_block_id=$FM_REX_TASK_BLOCK_ID"
+  fi
+  if [ "$BACKEND" = omnigent ]; then
+    echo "omnigent_target=$T"
+    [ -z "$SPAWN_TRACEPARENT" ] || echo "traceparent=$SPAWN_TRACEPARENT"
   fi
   if [ "$BACKEND" = t3code ]; then
     echo "t3_thread_id=$T"
@@ -8378,30 +8490,21 @@ spawn_record_traceparent() {
 if [ "$BACKEND" = t3code ]; then
   # No pane to export into: the same facts, under the same conditions as the
   # pane path below, become the launch directory's harness config
-  # (spawn_t3code_env_install). TRACEPARENT is delivered only once its meta
+  # (spawn_session_provider_env_install). TRACEPARENT is delivered only once its meta
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
-  T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
-  if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
-    T3CODE_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
-  fi
-  if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
-    T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
-  fi
-  if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
-    T3CODE_ENV+=(AGENT_KIT_TASK_WORKER=1 "FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
-  fi
+  spawn_session_provider_env_prepare
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
-    T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")
+    SESSION_PROVIDER_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")
   fi
   if [ "$KIND" = secondmate ]; then
     # The secondmate launch prefix above, value for value, plus the supervisor
     # identity its own away daemon cannot discover from inside a T3 thread.
-    T3CODE_ENV+=(FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= \
+    SESSION_PROVIDER_ENV+=(FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= \
       "FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME" "FM_HOME=$PROJ_ABS" "FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE" \
       "FM_SUPERVISION_MODEL=$supervision_model" FM_SUPERVISOR_BACKEND=t3code "FM_SUPERVISOR_TARGET=$T")
   fi
-  spawn_t3code_env_install "$HARNESS" "${T3CODE_ENV[@]}" || {
+  spawn_session_provider_env_install "$HARNESS" "${SESSION_PROVIDER_ENV[@]}" || {
     echo "error: could not write the $HARNESS environment config for $ID into $WT" >&2
     exit 1
   }
@@ -8411,7 +8514,7 @@ if [ "$BACKEND" = t3code ]; then
       exit 1
     }
   fi
-else
+elif [ "$BACKEND" != omnigent ]; then
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
@@ -8512,8 +8615,20 @@ if [ "$BACKEND" = t3code ]; then
     T3CODE_LAUNCH_UNCONFIRMED=1
   }
   T3CODE_ABORT_CLEANUP=0
-  T3CODE_LEASED=0
+  SESSION_PROVIDER_LEASED=0
   T3CODE_HOME_ENV=0
+elif [ "$BACKEND" = omnigent ]; then
+  OMNIGENT_BRIEF_TEXT=$("$FM_ROOT/bin/fm-operational-input.sh" encode launch-brief < "$BRIEF") || exit 1
+  SPAWN_LAUNCH_SENT=1
+  fm_backend_omnigent_turn_start "$T" "$OMNIGENT_BRIEF_TEXT" 15 || {
+    if [ "$?" -ne 7 ]; then
+      echo "error: Omnigent refused the launch brief for $ID on $T" >&2
+      exit 1
+    fi
+    OMNIGENT_LAUNCH_UNCONFIRMED=1
+  }
+  OMNIGENT_ABORT_CLEANUP=0
+  SESSION_PROVIDER_LEASED=0
 else
   if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
     if [ -L "$LAUNCH_DIR" ] || [ ! -d "$LAUNCH_DIR" ] || [ ! -O "$LAUNCH_DIR" ] ||
@@ -8795,6 +8910,11 @@ SPAWN_META_LOCK_HELD=0
 
 if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   echo "error: the launch brief for $ID may already have been delivered to T3 thread $T: its outcome is unproven (a lost reply or a T3 error that can follow a commit). The task record is kept; inspect the thread in T3 Code, and if the brief is absent resend only the identical brief text, which reuses its request id within the hour" >&2
+  exit 1
+fi
+
+if [ "$OMNIGENT_LAUNCH_UNCONFIRMED" = 1 ]; then
+  echo "error: session $T may already have received the launch brief for $ID; the task and lease are retained. Verify the session transcript before any resend." >&2
   exit 1
 fi
 
