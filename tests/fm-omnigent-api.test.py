@@ -189,11 +189,34 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.server.calls[-1][2], {"agent_id": "ag-codex", "host_id": "h-1",
                                                   "workspace": str(self.home.resolve())})
         for args in [("--claude-config-dir", "/unknown"), ("--label", "bad"),
-                     ("--label", "x=1", "--label", "x=2"), ("--account", "../../bad")]:
+                     ("--label", "x=1", "--label", "x=2"), ("--account", "../../bad"),
+                     ("--idle-timeout-s", "-1"), ("--idle-timeout-s", "nan"),
+                     ("--idle-timeout-s", "inf"), ("--initial-input", "")]:
             count = sum(call[0] == "POST" for call in self.server.calls)
             self.assertIn("error:", self.cli(
                 "session-create", "--harness", "claude", "--workspace", str(self.home), *args, ok=False))
             self.assertEqual(sum(call[0] == "POST" for call in self.server.calls), count)
+
+    def test_create_idle_timeout_and_initial_input(self):
+        self.create("--idle-timeout-s", "1800", "--initial-input", "Start task")
+        self.assertEqual(self.server.calls[-1][2], {
+            "agent_id": "ag-claude", "host_id": "h-1", "workspace": str(self.home.resolve()),
+            "idle_timeout_s": 1800,
+            "initial_input": {
+                "type": "message",
+                "data": {"role": "user", "content": [{"type": "input_text", "text": "Start task"}]},
+            },
+        })
+        brief = self.home / "initial-brief.txt"
+        brief.write_text("Line 1\nLine 2\n")
+        self.create("--idle-timeout-s", "0", "--initial-input-file", str(brief))
+        self.assertEqual(self.server.calls[-1][2]["idle_timeout_s"], 0)
+        self.assertEqual(
+            self.server.calls[-1][2]["initial_input"]["data"]["content"][0]["text"],
+            "Line 1\nLine 2\n",
+        )
+        self.create("--idle-timeout-s", "12.5")
+        self.assertEqual(self.server.calls[-1][2]["idle_timeout_s"], 12.5)
 
     def test_send_interrupt_probe_and_capture(self):
         self.assertEqual(self.session("probe")["raw_status"], "not-found")

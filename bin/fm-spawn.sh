@@ -7797,15 +7797,19 @@ if [ "$BACKEND" = omnigent ]; then
   if [ "$KIND" = secondmate ]; then
     omnigent_title="Secondmate · $ID"
     omnigent_role=secondmate
+    omnigent_idle_timeout_s=${FM_OMNIGENT_SUPERVISOR_IDLE_TIMEOUT_S:-0}
   elif [ -n "$omnigent_repo" ]; then
     omnigent_title="$ID · $omnigent_repo [$KIND]"
     omnigent_role=worker
+    omnigent_idle_timeout_s=${FM_OMNIGENT_WORKER_IDLE_TIMEOUT_S:-1800}
   else
     omnigent_title="$ID [$KIND]"
     omnigent_role=worker
+    omnigent_idle_timeout_s=${FM_OMNIGENT_WORKER_IDLE_TIMEOUT_S:-1800}
   fi
   OMNIGENT_DIRECT_ARGS=(--server "$OMNIGENT_DIRECT_SERVER" --host-id "$OMNIGENT_DIRECT_HOST"
     --harness "$HARNESS" --workspace "$WT" --title "$omnigent_title"
+    --idle-timeout-s "$omnigent_idle_timeout_s"
     --label "firstmate.task=$ID" --label "fm_task=$ID" --label "fm_kind=$KIND"
     --label "fm_home=$omnigent_home" --label "fm_role=$omnigent_role")
   [ -z "$omnigent_repo" ] || OMNIGENT_DIRECT_ARGS+=(--label "fm_repo=$omnigent_repo")
