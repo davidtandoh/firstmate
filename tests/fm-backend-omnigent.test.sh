@@ -134,9 +134,9 @@ assert_equals "$FM_OMNIGENT_SERVER#conv-fixture" "$(fm_backend_target_of_meta "$
 assert_absent "$fixture/wrapper" "direct launch invoked the wrapper"
 assert_absent "$fixture/herdr" "direct launch invoked Herdr"
 assert_grep "get --lease --lease-holder $id" "$fixture/treehouse" "task must lease its own worktree"
-jq -es --arg slot "$slot" --arg id "$id" 'any(.[]; .[0] == "POST" and .[1] == "/v1/sessions" and .[2].workspace == $slot and .[2].title == ($id + " · project [scout]") and .[2].labels.fm_task == $id and .[2].labels.fm_repo == "project" and .[2].labels.fm_kind == "scout" and .[2].labels.fm_role == "worker") and
+jq -es --arg slot "$slot" --arg id "$id" 'any(.[]; .[0] == "POST" and .[1] == "/v1/sessions" and .[2].workspace == $slot and .[2].title == ($id + " · project [scout]") and .[2].idle_timeout_s == 1800 and .[2].labels.fm_task == $id and .[2].labels.fm_repo == "project" and .[2].labels.fm_kind == "scout" and .[2].labels.fm_role == "worker") and
   any(.[]; .[2].type? == "message" and (.[2].data.content[0].text | contains("Exercise the direct Omnigent launch.")))' \
-  "$FM_OMNI_LOG" >/dev/null || fail "the leased workspace, title/labels, or launch brief did not reach Omnigent"
+  "$FM_OMNI_LOG" >/dev/null || fail "the leased workspace, title/labels, idle_timeout_s, or launch brief did not reach Omnigent"
 pass "direct spawn uses Treehouse and the Omnigent API with zero wrapper or Herdr calls"
 
 out=$(FM_OMNIGENT_SERVER=http://127.0.0.1:1 "$ROOT/bin/fm-send.sh" "$id" "Check the inbox" 2>&1) || fail "$out"
@@ -174,11 +174,11 @@ mkdir -p "$config_path" "$HOME/.claude-isolated"
 printf 'providers:\n  claude-isolated:\n    env:\n      CLAUDE_CONFIG_DIR: ~/.claude-isolated\n' > "$config_path/config.yaml"
 fm_test_claude_home_trust "$FM_HOME" "$HOME/.claude-isolated/.claude.json"
 printf 'omnigent\n' > "$FM_CONFIG_OVERRIDE/backend"
-out=$(CLAUDE_CONFIG_DIR="$HOME/.claude-isolated" "$TMP_ROOT/code/bin/fm-spawn.sh" "$id" "$project" \
+out=$(CLAUDE_CONFIG_DIR="$HOME/.claude-isolated" FM_OMNIGENT_WORKER_IDLE_TIMEOUT_S=900 "$TMP_ROOT/code/bin/fm-spawn.sh" "$id" "$project" \
   --scout --harness claude 2>&1) || fail "$out"
 jq -es --arg slot "$slot" 'any(.[]; .[1] == "/v1/sessions" and .[2].workspace == $slot and
-  .[2].agent_id == "ag-claude" and .[2].account == "isolated")' "$FM_OMNI_LOG" >/dev/null \
-  || fail "Claude launch lost its account selection"
+  .[2].agent_id == "ag-claude" and .[2].account == "isolated" and .[2].idle_timeout_s == 900)' "$FM_OMNI_LOG" >/dev/null \
+  || fail "Claude launch lost its account selection or idle_timeout_s override"
 assert_absent "$fixture/wrapper" "configured direct Claude launch invoked the wrapper"
 assert_absent "$fixture/herdr" "configured direct Claude launch invoked Herdr"
 printf 'report\n' > "$FM_DATA_OVERRIDE/$id/report.md"

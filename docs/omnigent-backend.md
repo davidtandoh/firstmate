@@ -24,7 +24,7 @@ The `status` probe checks discovery. The direct lifecycle also needs the session
 
 ## Lifecycle
 
-- Firstmate records the server origin and session ID before sending the brief. `fm-send.sh` submits through the session API. If delivery is unconfirmed, inspect the session transcript before resending.
+- Firstmate records the server origin and session ID before sending the brief. Direct worker sessions default to `idle_timeout_s=1800` (override with `FM_OMNIGENT_WORKER_IDLE_TIMEOUT_S`), while persistent secondmates default to `idle_timeout_s=0` (`FM_OMNIGENT_SUPERVISOR_IDLE_TIMEOUT_S`). Direct API callers can also pass `--initial-input` or `--initial-input-file` on `session-create` against servers that advertise `durable_initial_input`. `fm-send.sh` submits through the session API. If delivery is unconfirmed, inspect the session transcript before resending.
 - `fm-crew-state.sh` and the watcher read the session's native state. An unreachable server yields an unknown reading. `fm-peek.sh` reads the conversation transcript.
 - `fm-control.sh <id> interrupt` interrupts a turn. `fm-control.sh <id> exit` stops the owner and keeps the worktree. Direct Omnigent supports ship and scout workers. Use the normal task lifecycle to start a replacement after exit.
 - Teardown stops and archives the session before releasing the lease. If Firstmate cannot verify the stop or archive, it retains the worktree and task record for recovery.

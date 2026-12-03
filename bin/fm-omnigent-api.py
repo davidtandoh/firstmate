@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -420,6 +421,19 @@ def stop_session(client, path, session, archive):
             "session_id": session, "stopped": True}
 
 
+def validate_idle_timeout(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ApiError("idle timeout must be a finite non-negative number of seconds")
+    return int(value) if float(value).is_integer() else float(value)
+
+
+def validate_message_text(text, text_file):
+    content = text if text is not None else read_text(Path(text_file), MAX_INPUT)
+    if not content or "\x00" in content or len(content.encode()) > MAX_INPUT:
+        raise ApiError("message must be nonempty UTF-8 text within the byte limit")
+    return content
+
+
 def create_session(client, args, state_file, host, agent):
     workspace = Path(args.workspace).expanduser().resolve()
     if not workspace.is_dir():
@@ -430,10 +444,19 @@ def create_session(client, args, state_file, host, agent):
         if not sep or not re.fullmatch(r"[A-Za-z0-9_.:-]+", key) or key in labels:
             raise ApiError("labels must be unique key=value pairs")
         labels[key] = value
+    idle_timeout = validate_idle_timeout(args.idle_timeout_s) if args.idle_timeout_s is not None else None
+    initial_input = None
+    if args.initial_input is not None or args.initial_input_file is not None:
+        text = validate_message_text(args.initial_input, args.initial_input_file)
+        initial_input = {
+            "type": "message",
+            "data": {"role": "user", "content": [{"type": "input_text", "text": text}]},
+        }
     launch = {"agent_id": agent, "host_id": host, "workspace": str(workspace)}
     optional = {"title": args.title, "labels": labels or None, "model_override": args.model,
                 "reasoning_effort": args.effort, "account": claude_account(args, state_file),
-                "permission_mode": args.permission_mode, "terminal_launch_args": args.launch_arg}
+                "permission_mode": args.permission_mode, "terminal_launch_args": args.launch_arg,
+                "idle_timeout_s": idle_timeout, "initial_input": initial_input}
     launch.update((key, value) for key, value in optional.items() if value is not None)
     result = object_value(client.request("POST", "/v1/sessions", launch), "session-create")
     session = atom(result.get("id", result.get("session_id")), "created session id")
@@ -494,9 +517,7 @@ def execute(args):
         return stop_session(client, path, session, args.archive)
     if args.command == "interrupt":
         return event(client, path, "interrupt", {})
-    content = args.text if args.text is not None else read_text(Path(args.text_file), MAX_INPUT)
-    if not content or "\x00" in content or len(content.encode()) > MAX_INPUT:
-        raise ApiError("message must be nonempty UTF-8 text within the byte limit")
+    content = validate_message_text(args.text, args.text_file)
     if not 0 <= args.wait_ready <= 60:
         raise ApiError("readiness timeout must be between 0 and 60 seconds")
     require_send_ready(client, path, session, args.wait_ready)
@@ -540,6 +561,10 @@ def parse_args():
             sub.add_argument("--permission-mode")
             sub.add_argument("--label", action="append")
             sub.add_argument("--launch-arg", action="append")
+            sub.add_argument("--idle-timeout-s", type=float, metavar="SECONDS")
+            initial = sub.add_mutually_exclusive_group()
+            initial.add_argument("--initial-input")
+            initial.add_argument("--initial-input-file")
         if command == "send":
             message = sub.add_mutually_exclusive_group(required=True)
             message.add_argument("--text")
