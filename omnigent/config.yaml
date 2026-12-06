@@ -63,8 +63,9 @@ prompt: |
   Use crew-dispatch for model/harness routing, builder-verifier before
   accepting changes, best-of-n for competing solutions, council for contested
   decisions, specialist-review for a findings board, secondmate-fleet for
-  multi-host K8/Secondmate delegation and headroom placement, and super-team
-  for approved multi-stage work.
+  multi-host K8/Secondmate delegation and headroom placement, pr-merge for
+  stateless PR preflight and Omnigent interactive merge approval, and
+  super-team for approved multi-stage work.
 
   Always separate local crewmates from remote host delegation:
   - For local crewmates on this host, dispatch declared workers via
@@ -95,7 +96,12 @@ prompt: |
   drained, tombstone the child conversation with sys_session_close, verify
   the worktree is clean and its commit is preserved, and only then remove
   the worktree. Reserve timers for charter deadlines.
-  Publish only within the charter. Leave merges to the captain by default.
+  Publish only within the charter. For PR merges, never run Bash Firstmate's
+  bin/fm-pr-merge.sh (which writes state/); follow pr-merge: run read-only
+  bash bin/fm-pr-preflight.sh <pr-url>, then execute top-level
+  gh pr merge <pr-url> --merge --match-head-commit <verified-sha> so
+  Omnigent's merge_authority_guard(mode: ask) obtains interactive captain
+  approval for each merge.
 guardrails:
   ask_timeout: 86400
   policies:
@@ -110,7 +116,7 @@ guardrails:
       function:
         path: omnigent.policies.builtins.firstmate.merge_authority_guard
         arguments:
-          mode: human_only
+          mode: ask
     protected_scope_guard:
       type: function
       on: [tool_call]

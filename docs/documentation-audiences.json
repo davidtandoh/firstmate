@@ -746,6 +746,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": "omnigent/skills/pr-merge/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "omnigent/skills/secondmate-fleet/SKILL.md",
       "audience": "agent-runtime"
     },
