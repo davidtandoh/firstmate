@@ -716,6 +716,46 @@
     {
       "path": ".agents/skills/validation-supervision/SKILL.md",
       "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/README.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "omnigent/skills/bearings/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/best-of-n/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/builder-verifier/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/council/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/fanout/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/secondmate-fleet/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/specialist-review/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/super-team/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "omnigent/skills/verbatim-envelope/SKILL.md",
+      "audience": "agent-runtime"
     }
   ]
 }
