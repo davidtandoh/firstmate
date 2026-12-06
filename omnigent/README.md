@@ -49,9 +49,13 @@ enable `OMNIGENT_FEATURES=scripted_sessions` on the Omnigent server.
 
 ## Start a desk
 
-1. Configure the Claude SDK provider and the worker harnesses you intend to
-   use. The seven worker names follow Polly. Pi is headless. Claude Code,
-   Codex, Antigravity, OpenCode, Cursor and Hermes use native harnesses.
+1. Configure Claude Code (`claude-native`, including optional named accounts
+   such as `guidex` via `providers.claude-guidex.config_dir`) and the worker
+   harnesses you intend to use. The desk itself runs on `claude-native` so
+   multi-account selection (`account: "guidex"`) works on both Mac mini and
+   K8 while `skills: none` skips Bash Firstmate's repo hooks. The seven worker
+   names follow Polly. Pi is headless. Claude Code, Codex, Antigravity,
+   OpenCode, Cursor and Hermes use native harnesses.
 2. Start your `firstmate` session directly inside `~/workspace/firstmate`
    (or set `FIRSTMATE_HOME` to your operational home). The desk sets
    `skills: none` so it skips Bash Firstmate's `.claude/settings.json`
