@@ -98,7 +98,7 @@ prompt: |
   the worktree. Reserve timers for charter deadlines.
   Publish only within the charter. For PR merges, never run Bash Firstmate's
   bin/fm-pr-merge.sh (which writes state/); follow pr-merge: run read-only
-  bash bin/fm-pr-preflight.sh <pr-url>, then execute top-level
+  ./bin/fm-pr-preflight.sh <pr-url>, then execute top-level
   gh pr merge <pr-url> --merge --match-head-commit <verified-sha> so
   Omnigent's merge_authority_guard(mode: ask) obtains interactive captain
   approval for each merge.
