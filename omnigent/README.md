@@ -16,11 +16,15 @@ the Mac mini; `/home/fm/workspace/firstmate-k8` on K8):
   lock/watcher hooks while keeping all bundled `omnigent/skills/` active.
 
 ```text
-Captain → Firstmate desk → declared workers in task worktrees
-              ↑               │
-              └── inbox reply ┘
+Captain → Mac mini Firstmate desk ──→ local workers (sys_session_send + args.workspace)
+              │          ↑                 │
+              │          └── inbox reply ──┘
+              │
+              ├── heavy / Linux / overflow (sys_session_create placement=host + sys_session_message)
+              ▼
+          K8 Secondmate desk ───────→ local K8 workers (sys_session_send + args.workspace)
               ↕
-       Git-backed home        External Keel / quota-axi → admission reports → desk
+       Git-backed home (data/, projects/, config/)   External Keel / quota-axi
 ```
 
 The desk can recover project context from the home after a new chat starts.
