@@ -4,7 +4,16 @@ This directory is the canonical Omnigent-native Firstmate bundle inside
 `davidtandoh/firstmate`. The Bash/terminal-mux runtime (`bin/` and
 `bin/backends/{rex,herdr,tmux}.sh`) remains in the same repository for
 Rex, Herdr and tmux, while this bundle drives Omnigent natively. Both
-runtimes share the captain's separate Git-backed home (`~/firstmate-home`).
+runtimes share the **same operational home** (`~/workspace/firstmate` on
+the Mac mini; `/home/fm/workspace/firstmate-k8` on K8):
+
+- **Shared truth:** `projects/<repo>`, `data/{projects.md, secondmates.md,
+  captain.md, captain-shared.md, learnings.md, backlog.md}`, and
+  `config/{crew-dispatch.json, secondmate-harness, claude-accounts}`.
+- **Isolated runtime state:** Bash Firstmate exclusively owns `state/`;
+  Omnigent Firstmate never mutates `state/` and sets `skills: none` on the
+  desk spec so it skips Bash Firstmate's repo `.claude/settings.json`
+  lock/watcher hooks while keeping all bundled `omnigent/skills/` active.
 
 ```text
 Captain → Firstmate desk → declared workers in task worktrees
@@ -39,28 +48,27 @@ enable `OMNIGENT_FEATURES=scripted_sessions` on the Omnigent server.
 1. Configure the Claude SDK provider and the worker harnesses you intend to
    use. The seven worker names follow Polly. Pi is headless. Claude Code,
    Codex, Antigravity, OpenCode, Cursor and Hermes use native harnesses.
-2. Choose a clean private Git home owned by the captain (keep it separate
-   from Bash Firstmate checkouts such as `~/workspace/firstmate` or
-   `firstmate-k8` so Bash session-lock and watcher hooks do not collide).
-   To create a new one, run `git init ~/firstmate-home`, add `CAPTAIN.md`,
-   `BEARINGS.md`, `EXPLORE.md` and `projects/`, then commit them. For a
-   different location, set `FIRSTMATE_HOME` in the host daemon environment.
-3. Start a new `firstmate` session from the Omnigent Web UI (or run
-   `omnigent run --server http://127.0.0.1:52131 --agent firstmate` inside
-   `~/firstmate-home`). Ask for `/bearings`, name the project and grant the
-   required scope.
-4. Ask for `/stow`. Inspect the returned commit with
-   `git -C ~/firstmate-home show --stat HEAD`. For away work, approve an
-   `/afk` charter and read its return envelope under `projects/<project>/`.
-   The bearings skill handles these desk commands. Keep all durable
-   captain and project memory here, including open items and decisions.
+2. Start your `firstmate` session directly inside `~/workspace/firstmate`
+   (or set `FIRSTMATE_HOME` to your operational home). The desk sets
+   `skills: none` so it skips Bash Firstmate's `.claude/settings.json`
+   session-lock and watcher hooks while reading `data/projects.md`,
+   `data/secondmates.md`, `data/captain.md`, `data/backlog.md`,
+   `config/crew-dispatch.json`, and `projects/` directly.
+3. Start a new `firstmate` session from the Omnigent Web UI with workspace
+   `/Users/davidtandoh/workspace/firstmate` (or run
+   `cd ~/workspace/firstmate && omnigent run --server http://127.0.0.1:52131 --agent firstmate`).
+   Ask for `/bearings`, name the project and grant the required scope.
+4. Ask for `/stow` to record progress under `data/`. For away work, approve
+   an `/afk` charter under `data/charters/` and read its return envelope
+   under `data/returns/`. Never touch `state/` (owned by Bash Firstmate).
    Omnigent's `chat.db` holds the conversation.
 
 ## Choose a pattern
 
 | Skill | Expected result |
 | --- | --- |
-| bearings | Orientation, stow commit or bounded away-work return |
+| bearings | Orientation from shared data/ and projects/, stow checkpoint or away-work return |
+| crew-dispatch | Live model, effort and quota-floor routing from config/crew-dispatch.json |
 | builder-verifier | Frozen diff, opposite-vendor review and no-mistakes receipt |
 | fanout | Disjoint worktrees, conflict pre-check and one receipt per lane |
 | best-of-n | Two or three candidates ranked against the same scorecard |

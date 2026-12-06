@@ -738,6 +738,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": "omnigent/skills/crew-dispatch/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "omnigent/skills/fanout/SKILL.md",
       "audience": "agent-runtime"
     },
