@@ -14,7 +14,7 @@ flow:
 
 1. **Run the read-only preflight (`zero state/ writes`):**
    ```bash
-   bash bin/fm-pr-preflight.sh <pr-url> [--expected-head <full-sha>]
+   ./bin/fm-pr-preflight.sh <pr-url> [--expected-head <full-sha>]
    ```
    - Checks live GitHub state: PR is `OPEN`, not a draft, `MERGEABLE`,
      conflict-free, every reported check is green (current-run supersession),
