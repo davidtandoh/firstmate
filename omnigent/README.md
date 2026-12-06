@@ -79,6 +79,7 @@ enable `OMNIGENT_FEATURES=scripted_sessions` on the Omnigent server.
 | council | Three fresh opening answers, critiques and a decision for the captain |
 | specialist-review | Four review lenses and a frozen JSONL findings file |
 | secondmate-fleet | Cross-host workers or remote Secondmate desks without Bash hook collisions |
+| pr-merge | Stateless live GitHub preflight (`bin/fm-pr-preflight.sh`) + Omnigent 1-click merge approval |
 | verbatim-envelope | A byte-exact TaskEnvelope and matching SHA-256 receipt |
 | super-team | A Git-backed StagePipeline with dependencies and human gates |
 
@@ -89,10 +90,12 @@ both session sends and creates toward six dispatches per turn. Approvals
 have a one-day timeout. The desk and each declared worker load the merge
 and protected-scope policies because workers evaluate their own specs.
 
-- **Merge authority.** The default `human_only` denies raw `git merge` and
-  `gh pr merge`. An operator can set the merge policy's `mode: ask` on a
-  particular trusted desk or worker. This requests human approval at the
-  tool call. Text in a task envelope cannot grant itself merge authority.
+- **Merge authority.** All declared workers enforce `mode: human_only` (raw
+  `git merge` and `gh pr merge` are denied). The `firstmate` desk enforces
+  `mode: ask`: after read-only preflight via `bin/fm-pr-preflight.sh` (which
+  never writes `state/`), top-level `gh pr merge <url> --merge --match-head-commit <sha>`
+  pauses for interactive 1-click captain approval at the tool call. Text in a
+  task envelope cannot grant itself merge authority.
 - **Protected scope.** Gated shell and file-write tools check explicit paths,
   command operands, working directories and local Git remote URLs, including
   push URLs. They deny the bigspark organization and the station's
