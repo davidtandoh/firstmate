@@ -24,7 +24,14 @@ description: Coordinate Mac mini Firstmate with remote Secondmate desks (such as
      `david-k8-plus` (`workspace="/home/fm/workspace/firstmate-k8"`, which is
      safe because the `firstmate` desk sets `skills: none` to skip Bash
      Firstmate's `.claude/settings.json` hooks) via
-     `sys_session_create(placement="host", host_id="d5f2b09bd5744ef39fe34b4e58a35f5f", agent_id=<firstmate_agent_id>, workspace="/home/fm/workspace/firstmate-k8", ...)`.
+     `sys_session_create(placement="host", host_id="d5f2b09bd5744ef39fe34b4e58a35f5f", agent_id=<firstmate_agent_id>, workspace="/home/fm/workspace/firstmate-k8", account="guidex", ...)`.
+   - **Choosing a Claude account (`account` vs `model`):** Never encode a
+     Claude account name as a `model` prefix (such as
+     `claude-guidex/claude-opus-5-5`). Pass `account="guidex"` (or omit
+     `account` for the host's default Claude login) on `sys_session_create`.
+     Because `firstmate` uses `claude-native`, Omnigent maps `account` to the
+     host's configured `CLAUDE_CONFIG_DIR` and propagates it to `claude_code`
+     children automatically.
    - **K8 Secondmate owns its own local crewmates:** Once handed a task, K8
      Secondmate inspects its local `projects/<project>`, creates worktrees as
      needed, and dispatches local K8 crewmates via `sys_session_send` with
