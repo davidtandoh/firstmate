@@ -128,8 +128,10 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(self.run_report(*self.remote).returncode, 0)
         self.assertEqual(self.records(), original)
         self.runner.write_text("")
-        self.assertEqual(self.run_report(*self.remote).returncode, 0)
-        self.assertEqual(len(self.records()), 4)
+        run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("less source coverage", run.stderr)
+        self.assertEqual(len(self.records()), 6)
 
 
     def test_review_secret_shapes_and_mode(self):
@@ -140,6 +142,8 @@ class CollectorTest(unittest.TestCase):
             ("gh secret set API_TOKEN -b fakeShortBody", "fakeShortBody"),
             ("gh secret set API_TOKEN -b'fakeAttachedBody'", "fakeAttachedBody"),
             ("docker login -u user -p 'fake Docker Pass' registry", "fake Docker Pass"),
+            ("(docker login -p fakeParenLogin r)", "fakeParenLogin"),
+            ("DOCKER_CONFIG=d docker login -p fakeDockerConfig r", "fakeDockerConfig"),
             ("podman login -p fakePodman registry", "fakePodman"),
             ("helm registry login -p fakeHelm registry", "fakeHelm"),
             ("az login -u principal -p fakeAzure", "fakeAzure"),
@@ -147,12 +151,27 @@ class CollectorTest(unittest.TestCase):
             ("redis-cli -a fakeRedis ping", "fakeRedis"),
             ("openssl enc -k fakeOpenSSL", "fakeOpenSSL"),
             ("openssl enc -pass pass:fakeOpenSSLSource", "fakeOpenSSLSource"),
+            ("openssl enc -passin pass:fakePassIn", "fakePassIn"),
+            ("openssl enc -passout pass:fakePassOut", "fakePassOut"),
             ("htpasswd -b file user fakeHtpasswd", "fakeHtpasswd"),
+            ("htpasswd -bc file user fakeHtpasswdBc", "fakeHtpasswdBc"),
+            ("htpasswd -cb file user fakeHtpasswdCb", "fakeHtpasswdCb"),
+            ("htpasswd -nb file user fakeHtpasswdNb", "fakeHtpasswdNb"),
             ("client --pass fakeLongFlag", "fakeLongFlag"),
             ("MYSQL_PWD=fakePwd mysql", "fakePwd"),
             ("TOKEN fakeBareToken", "fakeBareToken"),
+            ("token fakeLowerToken", "fakeLowerToken"),
+            ("ToKeN fakeMixedToken", "fakeMixedToken"),
             ('curl -H "Cookie: session=fakeCookie; other=fakeCookie2" host', "fakeCookie"),
+            ("curl -b 'session=fakeCookieShort' host", "fakeCookieShort"),
+            ("curl --cookie 'sid=fakeCookieLong' host", "fakeCookieLong"),
+            ("Set-Cookie: sid=fakeSetCookie", "fakeSetCookie"),
             ("aws configure set aws_secret_access_key fakeAws", "fakeAws"),
+            ("aws configure set default.aws_secret_access_key fakeDefaultAws", "fakeDefaultAws"),
+            ("nerdctl login -p fakeNerdctl registry", "fakeNerdctl"),
+            ("skopeo login -p fakeSkopeo registry", "fakeSkopeo"),
+            ("crane auth login -p fakeCrane registry", "fakeCrane"),
+            ("smbclient -U user%fakeSmb //host/share", "fakeSmb"),
             ("vault login fakeVault", "fakeVault"),
             ("curl -uuser:fakeAttachedUser host", "fakeAttachedUser"),
             ("hf_fakebytes", "hf_fakebytes"),
@@ -166,6 +185,15 @@ class CollectorTest(unittest.TestCase):
             (r'curl -d "{\"api_key\":\"fakeJson\"}"', "fakeJson"),
             (r'curl -d "{\"api_key\":\"prefix\\\"fakeEscapedTail\"}"', "fakeEscapedTail"),
             ("mysql -pfakeMysql", "fakeMysql"),
+            ("docker exec c mysql -pFakeDockerExec", "fakeDockerExec"),
+            ("kubectl exec pod -- mysql -uroot -pFakeKubectl", "fakeKubectl"),
+            ("ssh db 'mysql -pFakeSshMysql'", "fakeSshMysql"),
+            ("bash -c 'mysql -pFakeBashMysql'", "fakeBashMysql"),
+            ("VAR=x mysql -pFakeEnvMysql", "fakeEnvMysql"),
+            ("(mysql -pFakeParenMysql)", "fakeParenMysql"),
+            ("mysqladmin -pFakeMysqladmin status", "fakeMysqladmin"),
+            ("7z x -pFake7z archive.7z", "fake7z"),
+            ("mysql -h db -pFakeShape", "FakeShape"),
             ("PASSWD=fakeEnv", "fakeEnv"),
             ("DB_CREDENTIALS=fakeCreds", "fakeCreds"),
             ("glpat-AbCdEfGhIjKlMnOpQrSt", "glpat-AbCdEfGhIjKlMnOpQrSt"),
@@ -176,13 +204,15 @@ class CollectorTest(unittest.TestCase):
         )
         public = ("find . -print -path ./x -prune -perm 600", "openssl pkey -pubout",
                   "ssh -p 22 host", "mkdir -p dir", "mysql db ; find . -print",
-                  "find . -name mysql -print")
+                  "find . -name mysql -print", "sort --key 2 f", "docker run -u 1000:1000 img",
+                  "export PWD=/tmp", "TOKEN IS MISSING")
         path = "/Users/example/workspace/firstmate/data/blocked"
         with sqlite3.connect(self.db) as db:
             db.execute("UPDATE conversations SET title = 'password fakeTitle'")
             sid = bytes.fromhex(SID)
             for idx, command in enumerate([command for command, _ in samples] + list(public), 20):
-                arguments = {"command": f"bin/fm-task-inbox.sh ; {command} ; ls {path}"}
+                prefix = "" if command.startswith(("docker exec", "kubectl exec", "ssh db", "bash -c", "VAR=x", "(mysql")) else "bin/fm-task-inbox.sh ; "
+                arguments = {"command": f"{prefix}{command} ; ls {path}"}
                 db.executemany("INSERT INTO conversation_items VALUES (1, ?, ?, 1767225620, ?, ?)", [
                     (sid, 2, idx * 2, json.dumps({"call_id": str(idx), "name": "Bash", "arguments": arguments})),
                     (sid, 3, idx * 2 + 1, json.dumps({"call_id": str(idx), "output": f"Blocked by policy: {command}"})),
@@ -196,8 +226,14 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(any(r["command"].startswith("bin/fm-task-inbox.sh ") and path in r["command"]
                             for r in self.records() if r["command"]))
         commands = {r["command"] for r in self.records()}
+        self.assertIn("bin/fm-task-inbox.sh ; export PWD=/tmp ; ls " + path, commands)
         for command in public:
             self.assertIn(f"bin/fm-task-inbox.sh ; {command} ; ls {path}", commands)
+        self.assertIn("bin/fm-task-inbox.sh ; mysql -h db -p[REDACTED] ; ls " + path, commands)
+        self.assertIn("ssh db 'mysql -p[REDACTED]' ; ls " + path, commands)
+        self.assertIn("bash -c 'mysql -p[REDACTED]' ; ls " + path, commands)
+        self.assertIn("bin/fm-task-inbox.sh ; Set-Cookie: sid=[REDACTED] ; ls " + path, commands)
+        self.assertIn("Blocked by policy: TOKEN IS MISSING", {r["reason"] for r in self.records()})
         for suffix in ("jsonl", "md"):
             self.assertEqual(stat.S_IMODE((self.out / f"{DAY}.{suffix}").stat().st_mode), 0o600)
 
@@ -276,25 +312,42 @@ class CollectorTest(unittest.TestCase):
     def test_file_coverage_counts_even_without_policy_events(self):
         server = self.root / "logs/server/server-empty.log"
         runner = self.runner.parent / "runner-empty.log"
-        for path in (server, runner):
-            path.touch()
+        server.touch()
+        runner.touch()
         self.ssh.write_text("#!/bin/sh\nprintf '\\000file\\n\\000file\\n'\n")
         self.assertEqual(self.run_report(*self.remote).returncode, 0)
-        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
-        self.assertIn(b"Files seen: server=2, history=1, local runner=2, remote runner=2.", before[f"{DAY}.md"])
-        for path in (server, runner):
-            path.unlink()
-            run = self.run_report(*self.remote)
-            self.assertIn("less source coverage", run.stderr)
-            self.assertEqual(run.returncode, 1)
-            path.touch()
+        summary = self.out / f"{DAY}.md"
+        self.assertIn("Events seen: server=2, history=2, local runner=2, remote runner=0.", summary.read_text())
+        server.unlink()
+        run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Files seen: server=1, history=1, local runner=2, remote runner=2.", summary.read_text())
+        runner.unlink()
+        run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 0, run.stderr)
         self.ssh.write_text("#!/bin/sh\nprintf '\\000file\\n'\n")
         run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("remote runner=1.", summary.read_text())
+
+    def test_old_date_coverage_uses_in_window_event_counts(self):
+        self.assertEqual(self.run_report().returncode, 0)
+        summary = self.out / f"{DAY}.md"
+        initial = summary.read_text()
+        self.assertIn("Events seen: server=2, history=2, local runner=2, remote runner=0.", initial)
+        server_dir = self.root / "logs/server"
+        retained = server_dir / "server-20251231-235959-000000.log"
+        retained.unlink()
+        for index in range(3):
+            later = server_dir / f"server-2026010{index + 2}-000000-000000.log"
+            later.write_text(
+                f"INFO  01-02 00:00:01.000 routes: policy_eval_verdict: session={SID} "
+                "phase=tool_call action=deny policy=p reason='Outside window' tool=Bash\n"
+            )
+        run = self.run_report()
         self.assertEqual(run.returncode, 1)
         self.assertIn("less source coverage", run.stderr)
-        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
-        self.assertEqual(self.run_report(*self.remote, "--force").returncode, 0)
-        self.assertIn("remote runner=1.", (self.out / f"{DAY}.md").read_text())
+        self.assertEqual(summary.read_text(), initial)
 
     def test_legacy_report_requires_force(self):
         self.assertEqual(self.run_report().returncode, 0)

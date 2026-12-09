@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
 SOURCES = ("server_log", "history", "runner_log")
+EVENT_SOURCE_LABEL = {"history": "history", "server_log": "server", "runner_log": "local runner"}
 VERDICT = "policy_eval_verdict:"
 RELAY = "policy_eval_relay_failure:"
 PROXY = "policy-eval proxy forward failed:"
@@ -54,42 +55,45 @@ HOOK_ERROR = re.compile(r"^PreToolUse:([^\s]+) hook error:\s*(.*)$", re.DOTALL |
 REDACTED = "[REDACTED]"
 SECRET_NAME = r"[\w.-]*(?:api(?:[_-]|[ \t]+)?key|key|token|secret|passw(?:or)?d|credentials?|_pwd)"
 SECRET_ASSIGNMENT = re.compile(
-    rf"""(?i)(?<![\w.-])(?:{SECRET_NAME}|cookie|pwd)\b(?P<escaped>\\+["']|["'])?[ \t]*(?P<separator>[=:])[ \t]*"""
+    rf"""(?i)(?<![\w.-])(?:{SECRET_NAME}|cookie)\b(?P<escaped>\\+["']|["'])?[ \t]*(?P<separator>[=:])[ \t]*"""
 )
 WHITESPACE_SECRET = re.compile(
-    r"""(?<![\w.-])(?:TOKEN|(?i:[\w.-]*(?:password|passwd|api(?:[_-]|[ \t]+)?key"""
-    r"""|(?:access|refresh|auth)(?:[_-]|[ \t]+)token|client(?:[_-]|[ \t]+)secret)"""
-    r"""|[\w.-]+(?:token|secret|credentials?)))\b["']?[ \t]+"""
-    r"""(?!(?:(?:is|was)[ \t]+(?:missing|invalid|required|expired|not[ \t]+(?:set|found|configured))"""
-    r"""|has[ \t]+expired|(?:authentication|validation|refresh)[ \t]+failed)\b)"""
+    r"""(?<![\w.-])(?:(?i:TOKEN)|(?i:[\w.-]*(?:password|passwd|api(?:[_-]|[ \t]+)?key|(?:access|refresh|auth)(?:[_-]|[ \t]+)token|client(?:[_-]|[ \t]+)secret))|[\w.-]+(?:token|secret|credentials?))\b[\"']?[ \t]+"""
+    r"""(?!(?i:(?:(?:is|was)[ \t]+(?:missing|invalid|required|expired|not[ \t]+(?:set|found|configured))|has[ \t]+expired|(?:authentication|validation|refresh)[ \t]+failed))\b)"""
     r"""(?=[^\s:=])"""
 )
+
 AUTHORIZATION = re.compile(r"""(?i)\bauthorization\b(?:\\*["'])?[ \t]*[:=][ \t]*""")
 AUTH_VALUE = re.compile(r"""[A-Za-z][\w.-]*[ \t]+(?=[^\s"'\\,;}\]])""")
 SECRET_FLAG = re.compile(
-    rf"""(?i)(?<![\w-])(?:--(?:{SECRET_NAME}|pass)(?:=|[ \t]+)"""
-    r"""|(?:-u(?:=|[ \t]+)?|--user(?:=|[ \t]+))(?=[^\s;&|<>]+:))"""
+    rf"""(?i)(?<![\w-])(?:--(?!(?:key)(?:[ \t]+[0-9]))(?:{SECRET_NAME}|pass)(?:=|[ \t]+)"""
+    r"""|(?:-u(?:=|[ \t]+)?|--user(?:=|[ \t]+))(?!(?:[0-9]+:[0-9]+))(?=[^\s;&|<>]+:))"""
 )
 AUTH_CREDENTIAL = re.compile(r"""[^\s"'\\]+""")
 # Short flags are ambiguous outside the commands that accept credentials.
 ARGUMENT = r"""(?:\\.|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|[^ \t\n\\;&|<>()"'])+"""
 COMMAND_ARGS = rf"(?:[ \t]+{ARGUMENT})*?"
-LOGIN = r"(?:docker|podman|helm(?:[ \t]+registry)?|az|oc)[ \t]+login|sshpass"
+LOGIN = r"(?:docker|podman|nerdctl|skopeo|crane(?:[ \t]+auth)?|helm(?:[ \t]+registry)?|az|oc)[ \t]+login|sshpass"
 PASSWORD_FLAG = re.compile(
-    rf"(?i)(?:^|(?<=[;&|\n])|(?<=blocked by policy:))[ \t]*"
-    rf"(?:(?:sudo|command|env)[ \t]+)?(?:[^ \t\n;&|<>()]*/)?(?:"
+    rf"(?i)(?<![\w./-])(?:"
     rf"(?:{LOGIN}){COMMAND_ARGS}[ \t]+-p(?:[ \t]+|=(?=\S)|(?=[^-\s;&|<>()]))"
-    rf"|(?:mysql|mysqldump|mariadb|mariadb-dump){COMMAND_ARGS}[ \t]+-p(?=[^-\s;&|<>()]))"
+    rf"|(?:mysql[\w-]*|mariadb[\w-]*|7z[a]?|rar|unrar){COMMAND_ARGS}[ \t]+-p(?!rint|ath|rune|erm|ubout|ass\b)(?:[ \t]+|=(?=\S)|(?=[^-\s;&|<>()]))"
+    rf"|-p(?!rint|ath|rune|erm|ubout|ass\b)(?=[^-\s;&|<>()])"
+    rf")"
 )
 COMMAND_SECRET = re.compile(
     rf"(?i)(?<![\w.-])(?:"
     rf"gh[ \t]+secret[ \t]+set{COMMAND_ARGS}[ \t]+(?:--body(?:=|[ \t]+)|-b(?:[ \t]+|=(?=\S)|(?=\S)))"
     rf"|redis-cli{COMMAND_ARGS}[ \t]+-a[ \t]+"
-    rf"|openssl{COMMAND_ARGS}[ \t]+(?:-k[ \t]+|-pass[ \t]+(?=[\"']?pass:))"
-    rf"|htpasswd{COMMAND_ARGS}[ \t]+-b[ \t]+{ARGUMENT}[ \t]+{ARGUMENT}[ \t]+"
-    r"|aws[ \t]+configure[ \t]+set[ \t]+aws_secret_access_key[ \t]+"
-    r"|vault[ \t]+login[ \t]+(?=[^-\s;&|<>()]))"
+    rf"|openssl{COMMAND_ARGS}[ \t]+(?:-k[ \t]+|-pass(?:in|out)?[ \t]+(?=[\"']?pass:))"
+    rf"|htpasswd{COMMAND_ARGS}[ \t]+-[a-z]*b[a-z]*[ \t]+{ARGUMENT}[ \t]+{ARGUMENT}[ \t]+"
+    rf"|curl{COMMAND_ARGS}[ \t]+(?:-b[ \t]+|--cookie(?:=|[ \t]+))"
+    rf"|set-cookie[ \t]*:[ \t]+[\w.-]+="
+    rf"|aws[ \t]+configure[ \t]+set[ \t]+(?:[\w.]*\.)?aws_secret_access_key[ \t]+"
+    rf"|smbclient{COMMAND_ARGS}[ \t]+-U[ \t]+{ARGUMENT}%"
+    rf"|vault[ \t]+login[ \t]+(?=[^-\s;&|<>()]))"
 )
+
 QUOTED = {
     quote: re.compile(r"(?:\\[\s\S]|[^" + quote + r"\\])*" + quote) for quote in "\"'"
 }
@@ -139,6 +143,28 @@ LIMIT 2
 
 
 def shell_word_end(value, start):
+    quote = None
+    escaped = False
+    for character in value[:start]:
+        if escaped:
+            escaped = False
+        elif character == chr(92) and quote != chr(39):
+            escaped = True
+        elif quote:
+            if character == quote:
+                quote = None
+        elif character in QUOTED:
+            quote = character
+    if quote:
+        cursor = start
+        while cursor < len(value):
+            if quote == chr(34) and value[cursor] == chr(92):
+                cursor += 2
+            elif value[cursor] == quote:
+                return cursor
+            else:
+                cursor += 1
+        return len(value)
     cursor = start
     while cursor < len(value):
         quote = value[cursor]
@@ -150,7 +176,6 @@ def shell_word_end(value, start):
         else:
             break
     return cursor
-
 
 def secret_end(value, match, shell):
     start = match.end()
@@ -193,7 +218,7 @@ def redact(value, limit=1000, *, shell=False):
         match = min((m for m in matches if m), key=lambda m: m.start(), default=None)
         if not match:
             break
-        result.extend((value[cursor:match.start()], REDACTED))
+        result.extend((value[cursor:match.end()], REDACTED))
         cursor = secret_end(value, match, shell)
     result.append(value[cursor:])
     text = URL_USERINFO.sub(r"\1" + REDACTED, "".join(result))
@@ -495,22 +520,22 @@ def prior_coverage(header, digest, sources):
     if digest is None or summary_field(header, "JSONL SHA-256") != digest:
         raise CoverageError("existing report pair could not be verified; use --force to replace it")
     levels = summary_field(header, "Source coverage") or ""
-    files = summary_field(header, "Files seen") or ""
+    events = summary_field(header, "Events seen") or ""
     coverage = dict(field.partition("=")[::2] for field in levels.removesuffix(".").split(", "))
-    files_seen = dict(field.partition("=")[::2] for field in files.removesuffix(".").split(", "))
-    if coverage.keys() != sources or files_seen.keys() != sources or any(
-        level not in COVERAGE_LEVEL or not re.fullmatch(r"[0-9]{1,18}", files_seen[source])
+    events_seen = dict(field.partition("=")[::2] for field in events.removesuffix(".").split(", "))
+    if coverage.keys() != sources or events_seen.keys() != sources or any(
+        level not in COVERAGE_LEVEL or not re.fullmatch(r"[0-9]{1,18}", events_seen[source])
         for source, level in coverage.items()
     ):
         raise CoverageError("existing report has invalid source coverage; use --force to replace it")
-    return coverage, {source: int(count) for source, count in files_seen.items()}
+    return coverage, {source: int(count) for source, count in events_seen.items()}
 
 
 class CoverageError(Exception):
     pass
 
 
-def publish_reports(args, name, temporary, coverage, files_seen):
+def publish_reports(args, name, temporary, coverage, files_seen, events_seen):
     jsonl, summary = (args.output_root / f"{name}.{ext}" for ext in ("jsonl", "md"))
     pending = args.output_root / f".{name}.md.pending"
     directory_fd = os.open(args.output_root, os.O_RDONLY)
@@ -526,10 +551,10 @@ def publish_reports(args, name, temporary, coverage, files_seen):
             os.fsync(directory_fd)
 
         if not args.force:
-            previous, previous_files = prior_coverage(summary_header(summary), digest, coverage.keys())
+            previous, previous_events = prior_coverage(summary_header(summary), digest, coverage.keys())
             if any(
                 COVERAGE_LEVEL[coverage[source]] < COVERAGE_LEVEL[level]
-                or files_seen[source] < previous_files[source]
+                or events_seen[source] < previous_events[source]
                 for source, level in previous.items()
             ):
                 raise CoverageError("refusing to replace report with less source coverage; use --force to replace it")
@@ -547,7 +572,7 @@ def publish_reports(args, name, temporary, coverage, files_seen):
 
 
 def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern,
-                  coverage, files_seen, digest, warnings):
+                  coverage, files_seen, events_seen, digest, warnings):
     lines = [
         f"# Blocked tool-call report for {day} UTC", "",
         f"Window {start.isoformat()} to {end.isoformat()} (exclusive).",
@@ -556,6 +581,7 @@ def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope
         "Runner proxy failures are unknown outcomes and can occur in other hook phases.",
         "Source coverage: " + ", ".join(f"{source}={level}" for source, level in coverage.items()) + ".",
         "Files seen: " + ", ".join(f"{source}={count}" for source, count in files_seen.items()) + ".",
+        "Events seen: " + ", ".join(f"{source}={count}" for source, count in events_seen.items()) + ".",
         f"JSONL SHA-256: {digest}",
     ]
     lines.extend(f"\n> Warning: {warning}." for warning in warnings)
@@ -588,6 +614,7 @@ def write_reports(args, name, start, end):
     coverage = {"server": "unavailable", "history": "complete", "local runner": "unavailable",
                 "remote runner": "disabled"}
     files_seen = dict.fromkeys(coverage, 0)
+    events_seen = dict.fromkeys(coverage, 0)
     counts = Counter(dict.fromkeys(SOURCES, 0))
     reasons, sessions, shapes = Counter(), Counter(), Counter()
     scope_pattern = False
@@ -597,7 +624,7 @@ def write_reports(args, name, start, end):
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output_root, delete=False) as out:
             temporary.append(Path(out.name))
 
-            def write_rows(db, rows):
+            def write_rows(db, rows, source_label=None):
                 nonlocal scope_pattern
 
                 @lru_cache(maxsize=2048)
@@ -614,6 +641,8 @@ def write_reports(args, name, start, end):
                     row["host"] = row["host"] or redact(host)
                     out.write(json.dumps(row, ensure_ascii=True) + "\n")
                     counts[row["source"]] += 1
+                    label = source_label or EVENT_SOURCE_LABEL[row["source"]]
+                    events_seen[label] += 1
                     reasons[row["reason"]] += 1
                     sessions[" · ".join(filter(None, (row["session_title"], sid))) or "Unknown"] += 1
                     command = row["command"]
@@ -641,7 +670,7 @@ def write_reports(args, name, start, end):
                         spool.seek(0)
                         with open_chat_db(args) as db:
                             db.execute("BEGIN")
-                            write_rows(db, ((None, json.loads(line)) for line in spool))
+                            write_rows(db, ((None, json.loads(line)) for line in spool), "remote runner")
 
             out.flush()
             os.fsync(out.fileno())
@@ -650,12 +679,12 @@ def write_reports(args, name, start, end):
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output_root, delete=False) as out:
             temporary.append(Path(out.name))
             write_summary(out, name, start, end, counts, reasons, sessions, shapes, scope_pattern,
-                          coverage, files_seen, digest, warnings)
+                          coverage, files_seen, events_seen, digest, warnings)
             out.flush()
             os.fsync(out.fileno())
         for warning in warnings:
             print(f"warning: {warning}", file=sys.stderr)
-        publish_reports(args, name, temporary, coverage, files_seen)
+        publish_reports(args, name, temporary, coverage, files_seen, events_seen)
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
