@@ -1,3 +1,5 @@
+# Keep the synthetic SQLite and SSH fixtures in Python so the shell wrapper only runs the tests.
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -135,6 +137,27 @@ class CollectorTest(unittest.TestCase):
             ("gh auth login --token fakeLogin", "fakeLogin"),
             ("mysql --password fakePass -h db", "fakePass"),
             ("gh secret set API_TOKEN --body fakeBody", "fakeBody"),
+            ("gh secret set API_TOKEN -b fakeShortBody", "fakeShortBody"),
+            ("gh secret set API_TOKEN -b'fakeAttachedBody'", "fakeAttachedBody"),
+            ("docker login -u user -p 'fake Docker Pass' registry", "fake Docker Pass"),
+            ("podman login -p fakePodman registry", "fakePodman"),
+            ("helm registry login -p fakeHelm registry", "fakeHelm"),
+            ("az login -u principal -p fakeAzure", "fakeAzure"),
+            ("sshpass -p fakeSsh ssh host", "fakeSsh"),
+            ("redis-cli -a fakeRedis ping", "fakeRedis"),
+            ("openssl enc -k fakeOpenSSL", "fakeOpenSSL"),
+            ("openssl enc -pass pass:fakeOpenSSLSource", "fakeOpenSSLSource"),
+            ("htpasswd -b file user fakeHtpasswd", "fakeHtpasswd"),
+            ("client --pass fakeLongFlag", "fakeLongFlag"),
+            ("MYSQL_PWD=fakePwd mysql", "fakePwd"),
+            ("TOKEN fakeBareToken", "fakeBareToken"),
+            ('curl -H "Cookie: session=fakeCookie; other=fakeCookie2" host', "fakeCookie"),
+            ("aws configure set aws_secret_access_key fakeAws", "fakeAws"),
+            ("vault login fakeVault", "fakeVault"),
+            ("curl -uuser:fakeAttachedUser host", "fakeAttachedUser"),
+            ("hf_fakebytes", "hf_fakebytes"),
+            ("npm_fakebytes", "npm_fakebytes"),
+            ("glptt-fakebytes", "glptt-fakebytes"),
             ("git clone https://fakeUser:fakeUrlPass@example.test/x", "fakeUser:fakeUrlPass"),
             ("curl -u fakeAdmin:fakeCurl https://example.test", "fakeAdmin:fakeCurl"),
             ("curl -H 'Authorization: Basic dXNlcjpwYXNz'", "dXNlcjpwYXNz"),
@@ -151,12 +174,15 @@ class CollectorTest(unittest.TestCase):
             ("password fakePlain", "fakePlain"),
             ("--password='fakeConcat'fakeSuffix", "fakeSuffix"),
         )
+        public = ("find . -print -path ./x -prune -perm 600", "openssl pkey -pubout",
+                  "ssh -p 22 host", "mkdir -p dir", "mysql db ; find . -print",
+                  "find . -name mysql -print")
         path = "/Users/example/workspace/firstmate/data/blocked"
         with sqlite3.connect(self.db) as db:
             db.execute("UPDATE conversations SET title = 'password fakeTitle'")
             sid = bytes.fromhex(SID)
-            for idx, (command, _) in enumerate(samples, 20):
-                arguments = {"command": f"bin/fm-task-inbox.sh {command} ; ls {path}"}
+            for idx, command in enumerate([command for command, _ in samples] + list(public), 20):
+                arguments = {"command": f"bin/fm-task-inbox.sh ; {command} ; ls {path}"}
                 db.executemany("INSERT INTO conversation_items VALUES (1, ?, ?, 1767225620, ?, ?)", [
                     (sid, 2, idx * 2, json.dumps({"call_id": str(idx), "name": "Bash", "arguments": arguments})),
                     (sid, 3, idx * 2 + 1, json.dumps({"call_id": str(idx), "output": f"Blocked by policy: {command}"})),
@@ -169,6 +195,9 @@ class CollectorTest(unittest.TestCase):
                 self.assertTrue(secret not in written, "synthetic credential leaked")
         self.assertTrue(any(r["command"].startswith("bin/fm-task-inbox.sh ") and path in r["command"]
                             for r in self.records() if r["command"]))
+        commands = {r["command"] for r in self.records()}
+        for command in public:
+            self.assertIn(f"bin/fm-task-inbox.sh ; {command} ; ls {path}", commands)
         for suffix in ("jsonl", "md"):
             self.assertEqual(stat.S_IMODE((self.out / f"{DAY}.{suffix}").stat().st_mode), 0o600)
 
@@ -195,11 +224,13 @@ class CollectorTest(unittest.TestCase):
                        "-x", "-T"):
             self.assertIn(option, argv)
         self.assertEqual(argv[-3:-1], ["--", "fixture-k8"])
-        command = shlex.split(argv[-1])
+        probe, scan = argv[-1].split("; exec ", 1)
+        self.assertIn("find /dev/null -newermt @1767139206", probe)
+        command = shlex.split(scan)
         self.assertEqual(command[:9], ["find", self.remote[3], "-type", "f", "-name", "runner-*.log",
                                        "-newermt", "@1767139206", "-exec"])
         self.assertEqual(command[9:11], ["sh", "-c"])
-        self.assertEqual(shlex.split(command[11])[:8], ["grep", "-HZ", "-e", "policy_eval_relay_failure:",
+        self.assertEqual(shlex.split(command[11].split("; ", 1)[1])[:8], ["grep", "-HZ", "-e", "policy_eval_relay_failure:",
                                                         "-e", "policy-eval proxy forward failed:", "--", "$@"])
         self.assertEqual(command[-3:], ["sh", "{}", "+"])
 
@@ -241,6 +272,86 @@ class CollectorTest(unittest.TestCase):
         self.assertIn("remote runner logs timed out", run.stderr)
         self.assertIn("local runner logs unavailable", run.stderr)
         self.assertIn("2 server verdict lines unparsed", run.stderr)
+
+    def test_file_coverage_counts_even_without_policy_events(self):
+        server = self.root / "logs/server/server-empty.log"
+        runner = self.runner.parent / "runner-empty.log"
+        for path in (server, runner):
+            path.touch()
+        self.ssh.write_text("#!/bin/sh\nprintf '\\000file\\n\\000file\\n'\n")
+        self.assertEqual(self.run_report(*self.remote).returncode, 0)
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        self.assertIn(b"Files seen: server=2, history=1, local runner=2, remote runner=2.", before[f"{DAY}.md"])
+        for path in (server, runner):
+            path.unlink()
+            run = self.run_report(*self.remote)
+            self.assertIn("less source coverage", run.stderr)
+            self.assertEqual(run.returncode, 1)
+            path.touch()
+        self.ssh.write_text("#!/bin/sh\nprintf '\\000file\\n'\n")
+        run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("less source coverage", run.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+        self.assertEqual(self.run_report(*self.remote, "--force").returncode, 0)
+        self.assertIn("remote runner=1.", (self.out / f"{DAY}.md").read_text())
+
+    def test_legacy_report_requires_force(self):
+        self.assertEqual(self.run_report().returncode, 0)
+        summary = self.out / f"{DAY}.md"
+        legacy = "# Blocked tool-call report for 2026-01-01 UTC\n\n**Total observations** 6\n"
+        summary.write_text(legacy)
+        run = self.run_report()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("--force", run.stderr)
+        self.assertEqual(summary.read_text(), legacy)
+        self.assertEqual(self.run_report("--force").returncode, 0)
+
+    def test_recovers_summary_after_final_rename_fails(self):
+        self.assertEqual(self.run_report().returncode, 0)
+        summary = self.out / f"{DAY}.md"
+        jsonl = self.out / f"{DAY}.jsonl"
+        initial = summary.read_bytes(), jsonl.read_bytes()
+        extra = self.runner.parent / f"runner-{SID}-20260101-000001.log"
+        extra.write_text(self.runner.read_text())
+        fail_summary_rename = """
+import os, runpy, sys
+replace = os.replace
+def fail_summary(source, destination):
+    if str(destination).endswith('.md'):
+        raise OSError('injected rename failure')
+    replace(source, destination)
+os.replace = fail_summary
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        run = subprocess.run(
+            [sys.executable, "-c", fail_summary_rename, REPORT, "--date", DAY,
+             "--data-dir", self.root, "--output-root", self.out],
+            env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertEqual(summary.read_bytes(), initial[0])
+        committed_rows = jsonl.read_bytes()
+        self.assertNotEqual(committed_rows, initial[1])
+        extra.unlink()
+        run = self.run_report()
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("less source coverage", run.stderr)
+        self.assertEqual(jsonl.read_bytes(), committed_rows)
+        self.assertIn(hashlib.sha256(committed_rows).hexdigest(), summary.read_text())
+        self.assertIn("local runner=2", summary.read_text())
+        self.assertCountEqual(self.out.iterdir(), [jsonl, summary])
+
+    def test_remote_find_without_newermt_warns(self):
+        find = self.root / "find"
+        find.write_text("#!/bin/sh\nexit 1\n")
+        find.chmod(0o700)
+        self.ssh.write_text('#!/bin/sh\nfor arg do command=$arg; done\nexec sh -c "$command"\n')
+        run = self.run_report(*self.remote)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("remote find does not support -newermt", run.stderr)
+        self.assertIn("remote runner=unavailable", (self.out / f"{DAY}.md").read_text())
 
     def test_unreadable_file_preserves_other_local_events(self):
         broken = self.runner.parent / "runner-20260101-000010.log"

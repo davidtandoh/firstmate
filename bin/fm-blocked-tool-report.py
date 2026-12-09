@@ -8,6 +8,7 @@ from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 import fcntl
+import hashlib
 import html
 import json
 import math
@@ -35,6 +36,7 @@ MERGE = "Cannot determine merge authority"
 CONNECT_TIMEOUT = 10
 # Bound an unattended run, including the remote file scan after connecting.
 REMOTE_TIMEOUT = 90
+REMOTE_FIND_UNSUPPORTED = 86
 CODE_ROOT = Path(__file__).resolve().parent.parent
 COVERAGE_LEVEL = {"disabled": 0, "unavailable": 0, "partial": 1, "complete": 2}
 SESSION = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
@@ -50,14 +52,14 @@ HOOK_ERROR = re.compile(r"^PreToolUse:([^\s]+) hook error:\s*(.*)$", re.DOTALL |
 # Drop this port when Firstmate can use the upstream redactor without a runtime
 # dependency and that redactor covers shell words and escaped JSON.
 REDACTED = "[REDACTED]"
-SECRET_NAME = r"[\w.-]*(?:api(?:[_-]|[ \t]+)?key|key|token|secret|passw(?:or)?d|credentials?)"
+SECRET_NAME = r"[\w.-]*(?:api(?:[_-]|[ \t]+)?key|key|token|secret|passw(?:or)?d|credentials?|_pwd)"
 SECRET_ASSIGNMENT = re.compile(
-    rf"""(?i)(?<![\w.-]){SECRET_NAME}\b(?P<escaped>\\+["']|["'])?[ \t]*(?P<separator>[=:])[ \t]*"""
+    rf"""(?i)(?<![\w.-])(?:{SECRET_NAME}|cookie|pwd)\b(?P<escaped>\\+["']|["'])?[ \t]*(?P<separator>[=:])[ \t]*"""
 )
 WHITESPACE_SECRET = re.compile(
-    r"""(?i)(?<![\w.-])(?:[\w.-]*(?:password|passwd|api(?:[_-]|[ \t]+)?key"""
+    r"""(?<![\w.-])(?:TOKEN|(?i:[\w.-]*(?:password|passwd|api(?:[_-]|[ \t]+)?key"""
     r"""|(?:access|refresh|auth)(?:[_-]|[ \t]+)token|client(?:[_-]|[ \t]+)secret)"""
-    r"""|[\w.-]+(?:token|secret|credentials?))\b["']?[ \t]+"""
+    r"""|[\w.-]+(?:token|secret|credentials?)))\b["']?[ \t]+"""
     r"""(?!(?:(?:is|was)[ \t]+(?:missing|invalid|required|expired|not[ \t]+(?:set|found|configured))"""
     r"""|has[ \t]+expired|(?:authentication|validation|refresh)[ \t]+failed)\b)"""
     r"""(?=[^\s:=])"""
@@ -65,11 +67,29 @@ WHITESPACE_SECRET = re.compile(
 AUTHORIZATION = re.compile(r"""(?i)\bauthorization\b(?:\\*["'])?[ \t]*[:=][ \t]*""")
 AUTH_VALUE = re.compile(r"""[A-Za-z][\w.-]*[ \t]+(?=[^\s"'\\,;}\]])""")
 SECRET_FLAG = re.compile(
-    rf"""(?i)(?<![\w-])(?:--{SECRET_NAME}(?:=|[ \t]+)|-p(?=[^-\s])"""
-    r"""|(?:-u|--user)(?:=|[ \t]+)(?=[^\s;&|<>]+:))"""
+    rf"""(?i)(?<![\w-])(?:--(?:{SECRET_NAME}|pass)(?:=|[ \t]+)"""
+    r"""|(?:-u(?:=|[ \t]+)?|--user(?:=|[ \t]+))(?=[^\s;&|<>]+:))"""
 )
 AUTH_CREDENTIAL = re.compile(r"""[^\s"'\\]+""")
-GH_SECRET_BODY = re.compile(r"""(?i)(?<![\w-])gh[ \t]+secret[ \t]+set\b[^;\n|&]*?[ \t]+--body(?:=|[ \t]+)""")
+# Short flags are ambiguous outside the commands that accept credentials.
+ARGUMENT = r"""(?:\\.|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|[^ \t\n\\;&|<>()"'])+"""
+COMMAND_ARGS = rf"(?:[ \t]+{ARGUMENT})*?"
+LOGIN = r"(?:docker|podman|helm(?:[ \t]+registry)?|az|oc)[ \t]+login|sshpass"
+PASSWORD_FLAG = re.compile(
+    rf"(?i)(?:^|(?<=[;&|\n])|(?<=blocked by policy:))[ \t]*"
+    rf"(?:(?:sudo|command|env)[ \t]+)?(?:[^ \t\n;&|<>()]*/)?(?:"
+    rf"(?:{LOGIN}){COMMAND_ARGS}[ \t]+-p(?:[ \t]+|=(?=\S)|(?=[^-\s;&|<>()]))"
+    rf"|(?:mysql|mysqldump|mariadb|mariadb-dump){COMMAND_ARGS}[ \t]+-p(?=[^-\s;&|<>()]))"
+)
+COMMAND_SECRET = re.compile(
+    rf"(?i)(?<![\w.-])(?:"
+    rf"gh[ \t]+secret[ \t]+set{COMMAND_ARGS}[ \t]+(?:--body(?:=|[ \t]+)|-b(?:[ \t]+|=(?=\S)|(?=\S)))"
+    rf"|redis-cli{COMMAND_ARGS}[ \t]+-a[ \t]+"
+    rf"|openssl{COMMAND_ARGS}[ \t]+(?:-k[ \t]+|-pass[ \t]+(?=[\"']?pass:))"
+    rf"|htpasswd{COMMAND_ARGS}[ \t]+-b[ \t]+{ARGUMENT}[ \t]+{ARGUMENT}[ \t]+"
+    r"|aws[ \t]+configure[ \t]+set[ \t]+aws_secret_access_key[ \t]+"
+    r"|vault[ \t]+login[ \t]+(?=[^-\s;&|<>()]))"
+)
 QUOTED = {
     quote: re.compile(r"(?:\\[\s\S]|[^" + quote + r"\\])*" + quote) for quote in "\"'"
 }
@@ -79,7 +99,7 @@ PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END
 URL_USERINFO = re.compile(r"(://)[^\s/?#@]+(?=@)")
 BARE_SECRET = re.compile(
     r"(?<![\w-])(?:(?i:bearer)[ \t]+[^\s'\";,]+|"
-    r"(?:sk-|gh[pousr]_|github_pat_|os_v2_|AIza|glpat-|xox[baprs]-|dapi(?=[A-Za-z0-9]{10,}))[\w.-]+|"
+    r"(?:sk-|gh[pousr]_|github_pat_|os_v2_|AIza|glpat-|glptt-|hf_|npm_|xox[baprs]-|dapi(?=[A-Za-z0-9]{10,}))[\w.-]+|"
     r"AKIA[0-9A-Z]{16}\b|eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,}\b)"
 )
 LONG_SECRET = re.compile(r"(?i)(?<![\w/+=-])[a-z0-9+=_-]{32,}(?![\w/+=-])")
@@ -165,7 +185,7 @@ def redact(value, limit=1000, *, shell=False):
     if not isinstance(value, str):
         return None
     value = PRIVATE_KEY.sub(REDACTED, value)
-    patterns = (AUTHORIZATION, GH_SECRET_BODY, SECRET_FLAG, SECRET_ASSIGNMENT, WHITESPACE_SECRET)
+    patterns = (AUTHORIZATION, PASSWORD_FLAG, COMMAND_SECRET, SECRET_FLAG, SECRET_ASSIGNMENT, WHITESPACE_SECRET)
     result = []
     cursor = 0
     while cursor < len(value):
@@ -288,7 +308,7 @@ def scan_since(start):
     return int(start.timestamp()) - 86400
 
 
-def local_lines(directory, prefix, needles, start, label, coverage, warnings):
+def local_lines(directory, prefix, needles, start, label, coverage, files_seen, warnings):
     description = "local server" if prefix == "server" else "local runner"
     try:
         paths = sorted(directory.iterdir())
@@ -305,6 +325,7 @@ def local_lines(directory, prefix, needles, start, label, coverage, warnings):
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_mtime < scan_since(start):
                 continue
+            files_seen[label] += 1
             with path.open(encoding="utf-8", errors="replace") as handle:
                 for line in handle:
                     if any(needle in line for needle in needles):
@@ -316,14 +337,16 @@ def local_lines(directory, prefix, needles, start, label, coverage, warnings):
         warnings.append(f"{unreadable} unreadable {description} log files")
 
 
-def remote_lines(args, start, coverage, warnings):
+def remote_lines(args, start, coverage, files_seen, warnings):
     # GNU find reports errors from grep batches. Normalize grep's no-match
     # result so a successful empty scan still records complete coverage.
     grep = shlex.join(["grep", "-HZ", "-e", RELAY, "-e", PROXY, "--"])
-    scan = grep + ' "$@" || test "$?" -eq 1'
-    command = shlex.join([
+    scan = r"""printf '\000file\n%.0s' "$@" || exit; """ + grep + ' "$@" || test "$?" -eq 1'
+    cutoff = f"@{scan_since(start)}"
+    probe = shlex.join(["find", "/dev/null", "-newermt", cutoff])
+    command = f"{probe} >/dev/null 2>&1 || exit {REMOTE_FIND_UNSUPPORTED}; exec " + shlex.join([
         "find", args.remote_runner_dir, "-type", "f", "-name", "runner-*.log",
-        "-newermt", f"@{scan_since(start)}", "-exec", "sh", "-c", scan, "sh", "{}", "+",
+        "-newermt", cutoff, "-exec", "sh", "-c", scan, "sh", "{}", "+",
     ])
     options = [
         "-T", "-x", "-a", "-o", "ClearAllForwardings=yes", "-o", "UpdateHostKeys=no",
@@ -351,12 +374,18 @@ def remote_lines(args, start, coverage, warnings):
             try:
                 observed = False
                 for raw in proc.stdout:
+                    if raw == "\0file\n":
+                        files_seen[label] += 1
+                        observed = True
+                        continue
                     filename, separator, line = raw.partition("\0")
                     observed = True
                     yield (filename, line) if separator else ("", "")
                 status = proc.wait()
                 if timed_out.is_set():
                     warnings.append("remote runner logs timed out")
+                elif status == REMOTE_FIND_UNSUPPORTED:
+                    warnings.append("remote find does not support -newermt @epoch; runner scan requires this feature")
                 elif status != 0:
                     warnings.append(warning)
                 else:
@@ -427,63 +456,98 @@ def table(lines, heading, column, counter, limit=None):
         lines.append(f"| {cell} | {count} |")
 
 
-def local_observations(args, start, end, coverage, warnings):
-    server = local_lines(args.server_log_dir, "server", (VERDICT,), start, "server", coverage, warnings)
-    runner = local_lines(args.runner_log_dir, "runner", (RELAY, PROXY), start, "local runner", coverage, warnings)
+def local_observations(args, start, end, coverage, files_seen, warnings):
+    server = local_lines(args.server_log_dir, "server", (VERDICT,), start, "server", coverage, files_seen, warnings)
+    runner = local_lines(args.runner_log_dir, "runner", (RELAY, PROXY), start, "local runner", coverage, files_seen, warnings)
     yield from log_events(server, args.local_zone, start, end, None, "server_log", "server", coverage, warnings)
     yield from log_events(runner, args.local_zone, start, end, socket.gethostname(),
                           "runner_log", "local runner", coverage, warnings)
 
 
-def prior_coverage(summary, jsonl):
+def report_digest(path):
+    digest = hashlib.sha256()
     try:
-        with summary.open(encoding="utf-8") as handle:
-            header = handle.read(4096).partition("\n## By source")[0]
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(128 * 1024), b""):
+                digest.update(chunk)
     except FileNotFoundError:
-        if jsonl.exists():
-            raise CoverageError("existing report has no coverage summary; use --force to replace it")
-        return {}
-    if match := re.search(r"^Source coverage: (.+)\.$", header, re.MULTILINE):
-        coverage = dict(field.partition("=")[::2] for field in match[1].split(", "))
-        if set(coverage) == {"server", "history", "local runner", "remote runner"} and all(
-            level in COVERAGE_LEVEL for level in coverage.values()
-        ):
-            return coverage
+        return None
+    return digest.hexdigest()
+
+
+def summary_header(path):
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            return handle.read(4096).partition("\n## By source")[0]
+    except FileNotFoundError:
+        return None
+
+
+def summary_field(header, label):
+    if header and (match := re.search(rf"^{label}: (.+)$", header, re.MULTILINE)):
+        return match[1]
+    return None
+
+
+def prior_coverage(header, digest, sources):
+    if header is None and digest is None:
+        return {}, {}
+    if digest is None or summary_field(header, "JSONL SHA-256") != digest:
+        raise CoverageError("existing report pair could not be verified; use --force to replace it")
+    levels = summary_field(header, "Source coverage") or ""
+    files = summary_field(header, "Files seen") or ""
+    coverage = dict(field.partition("=")[::2] for field in levels.removesuffix(".").split(", "))
+    files_seen = dict(field.partition("=")[::2] for field in files.removesuffix(".").split(", "))
+    if coverage.keys() != sources or files_seen.keys() != sources or any(
+        level not in COVERAGE_LEVEL or not re.fullmatch(r"[0-9]{1,18}", files_seen[source])
+        for source, level in coverage.items()
+    ):
         raise CoverageError("existing report has invalid source coverage; use --force to replace it")
-    if header.startswith("# Blocked tool-call report for ") and "**Total observations**" in header:
-        # Before coverage was recorded, local sources were mandatory and
-        # remote collection was enabled unless a warning explicitly said otherwise.
-        remote = "complete"
-        if "Warning: remote runner collection disabled." in header:
-            remote = "disabled"
-        elif "Warning: remote runner logs unavailable or incomplete." in header:
-            remote = "partial"
-        return {"server": "complete", "history": "complete", "local runner": "complete", "remote runner": remote}
-    raise CoverageError("existing report has no recognized source coverage; use --force to replace it")
+    return coverage, {source: int(count) for source, count in files_seen.items()}
 
 
 class CoverageError(Exception):
     pass
 
 
-def publish_reports(args, name, temporary, coverage):
+def publish_reports(args, name, temporary, coverage, files_seen):
     jsonl, summary = (args.output_root / f"{name}.{ext}" for ext in ("jsonl", "md"))
+    pending = args.output_root / f".{name}.md.pending"
     directory_fd = os.open(args.output_root, os.O_RDONLY)
     try:
-        # Serialize the coverage check and replacement among collector runs
-        # against this directory without leaving a lock file in the report set.
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        digest = report_digest(jsonl)
+        staged_header = summary_header(pending)
+        if staged_header is not None:
+            if digest is not None and summary_field(staged_header, "JSONL SHA-256") == digest:
+                pending.replace(summary)
+            else:
+                pending.unlink()
+            os.fsync(directory_fd)
+
         if not args.force:
-            previous = prior_coverage(summary, jsonl)
-            if any(COVERAGE_LEVEL[coverage[source]] < COVERAGE_LEVEL[level] for source, level in previous.items()):
+            previous, previous_files = prior_coverage(summary_header(summary), digest, coverage.keys())
+            if any(
+                COVERAGE_LEVEL[coverage[source]] < COVERAGE_LEVEL[level]
+                or files_seen[source] < previous_files[source]
+                for source, level in previous.items()
+            ):
                 raise CoverageError("refusing to replace report with less source coverage; use --force to replace it")
+
+        # Keep the staged summary after any failed rename. Its digest tells a
+        # later run whether the data rename took effect and it can finish.
+        temporary[1].replace(pending)
+        os.fsync(directory_fd)
         temporary[0].replace(jsonl)
-        temporary[1].replace(summary)
+        os.fsync(directory_fd)
+        pending.replace(summary)
+        os.fsync(directory_fd)
     finally:
         os.close(directory_fd)
 
 
-def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern, coverage, warnings):
+def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern,
+                  coverage, files_seen, digest, warnings):
     lines = [
         f"# Blocked tool-call report for {day} UTC", "",
         f"Window {start.isoformat()} to {end.isoformat()} (exclusive).",
@@ -491,6 +555,8 @@ def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope
         "One record per source observation. A call can appear in more than one source.",
         "Runner proxy failures are unknown outcomes and can occur in other hook phases.",
         "Source coverage: " + ", ".join(f"{source}={level}" for source, level in coverage.items()) + ".",
+        "Files seen: " + ", ".join(f"{source}={count}" for source, count in files_seen.items()) + ".",
+        f"JSONL SHA-256: {digest}",
     ]
     lines.extend(f"\n> Warning: {warning}." for warning in warnings)
     table(lines, "By source", "Source", counts)
@@ -521,6 +587,7 @@ def write_reports(args, name, start, end):
     warnings = []
     coverage = {"server": "unavailable", "history": "complete", "local runner": "unavailable",
                 "remote runner": "disabled"}
+    files_seen = dict.fromkeys(coverage, 0)
     counts = Counter(dict.fromkeys(SOURCES, 0))
     reasons, sessions, shapes = Counter(), Counter(), Counter()
     scope_pattern = False
@@ -558,14 +625,15 @@ def write_reports(args, name, start, end):
             with open_chat_db(args) as db:
                 db.execute("BEGIN")
                 write_rows(db, history_events(db, start, end))
-                local = local_observations(args, start, end, coverage, warnings)
+                files_seen["history"] = 1
+                local = local_observations(args, start, end, coverage, files_seen, warnings)
                 write_rows(db, ((None, row) for row in local))
 
             if args.remote_host:
                 # Keep the live WAL unpinned during SSH. Spool only redacted
                 # events so remote metadata lookup can also run after SSH.
                 with TemporaryFile(mode="w+", encoding="utf-8", dir=args.output_root) as spool:
-                    remote = remote_lines(args, start, coverage, warnings)
+                    remote = remote_lines(args, start, coverage, files_seen, warnings)
                     for row in log_events(remote, args.remote_zone, start, end, args.remote_host,
                                           "runner_log", "remote runner", coverage, warnings):
                         spool.write(json.dumps(row) + "\n")
@@ -575,12 +643,19 @@ def write_reports(args, name, start, end):
                             db.execute("BEGIN")
                             write_rows(db, ((None, json.loads(line)) for line in spool))
 
+            out.flush()
+            os.fsync(out.fileno())
+
+        digest = report_digest(temporary[0])
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output_root, delete=False) as out:
             temporary.append(Path(out.name))
-            write_summary(out, name, start, end, counts, reasons, sessions, shapes, scope_pattern, coverage, warnings)
+            write_summary(out, name, start, end, counts, reasons, sessions, shapes, scope_pattern,
+                          coverage, files_seen, digest, warnings)
+            out.flush()
+            os.fsync(out.fileno())
         for warning in warnings:
             print(f"warning: {warning}", file=sys.stderr)
-        publish_reports(args, name, temporary, coverage)
+        publish_reports(args, name, temporary, coverage, files_seen)
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
@@ -608,11 +683,13 @@ def main():
     parser.add_argument("--runner-log-dir", type=Path, help="default: DATA_DIR/logs/runner")
     parser.add_argument("--output-root", type=Path, help="default: FM_HOME/data/blocked-tool-calls")
     parser.add_argument("--remote-host", help="SSH destination, omitted to disable remote collection")
-    parser.add_argument("--remote-runner-dir", help="absolute path to the remote Omnigent runner log directory")
+    parser.add_argument("--remote-runner-dir",
+                        help="absolute remote runner log path (remote find must support -newermt @epoch)")
     parser.add_argument("--local-log-timezone", help="IANA zone for local logs, defaults to the host time zone")
     parser.add_argument("--remote-log-timezone", help="IANA zone for remote logs, required with --remote-host")
     parser.add_argument("--remote-timeout", type=float, default=REMOTE_TIMEOUT, help="SSH scan deadline in seconds")
-    parser.add_argument("--force", action="store_true", help="allow overwriting a report with less source coverage")
+    parser.add_argument("--force", action="store_true",
+                        help="allow replacing an unverifiable report or one with greater source coverage")
     args = parser.parse_args()
     if args.remote_host and (
         not args.remote_runner_dir or not args.remote_runner_dir.startswith("/") or not args.remote_log_timezone

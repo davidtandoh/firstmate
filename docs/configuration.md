@@ -102,6 +102,7 @@ Each effective `FM_HOME` contains private operational directories.
 - The captain corrections log `data/corrections.md` (`bin/fm-correction.sh`).
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
+- Private reports from the [blocked tool-call collector](../bin/fm-blocked-tool-report.py) under `data/blocked-tool-calls/`.
 
 `state/` holds runtime records:
 
