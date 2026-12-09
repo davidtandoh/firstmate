@@ -5,15 +5,17 @@ description: Collect independent Security, Performance, Architecture and UI find
 
 # Pattern 5 · Specialist review
 
-1. Pin the base, head and diff digest. Give four fresh, read-only reviewers
-   the same artifact and contract with one lens each. Security checks trust
-   and authorization boundaries. Performance checks work and memory at the
-   stated load. Architecture checks ownership and dependencies. UI checks
-   interaction, accessibility and recovery.
-2. Dispatch the four reviews in parallel with `purpose: review`. Require a
+1. Pin the base, head and diff digest. Select only the lenses relevant to
+   the diff from Security (trust and authorization boundaries), Performance
+   (work and memory at the stated load), Architecture (ownership and
+   dependencies), and UI (interaction, accessibility and recovery) — for
+   example, skip UI on backend-only diffs and skip Performance on docs/config
+   changes. Give each selected fresh, read-only reviewer the same artifact and
+   contract with one lens each.
+2. Dispatch the selected reviews in parallel with `purpose: review`. Require a
    severity, concrete location, observable impact and supporting evidence.
-   A lens with no findings returns its reviewed scope. A missing lens stays
-   marked incomplete.
+   A lens with no findings returns its reviewed scope. Record skipped lenses
+   with reasons in coverage; a missing requested lens stays marked incomplete.
 3. Collect the board before editing. The desk freezes the findings into
    `.keel/evals/frozen-findings.jsonl` in the authorized project evidence
    workspace. Write one JSON object per finding with `id`, `lens`, `head`,

@@ -17,6 +17,9 @@ prompt: |
   REVIEW the supplied frozen diff and contract read-only. Report each finding
   with severity and file/line evidence. EXPLORE and SEARCH are read-only.
   Report blocked work explicitly. Return results through the session inbox.
+  If a charter deadline is supplied, checkpoint and return a partial handoff
+  before expiry; log environment or harness failures to data/friction.jsonl
+  when running unattended.
 
 os_env:
   type: caller_process

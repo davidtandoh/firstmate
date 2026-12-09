@@ -15,13 +15,21 @@ description: Select worker harness, model, effort and quota floor from the share
    and `floor.min_percent`) plus its `note` guidance.
 3. Cross-check against live readiness (`sys_session_get_info`
    `configured_harnesses`) and `quota-axi` headroom:
+   - If `config/crew-dispatch.json` sets top-level `"shared_quota": true`, skip
+     the `quota-axi` check and every floor, and take the `use` candidates in
+     declared order.
    - Skip a rule candidate whose remaining quota is below its declared
      `floor.min_percent` and move to the next candidate in `use`.
    - Never silently route around a provider reporting `auth_required`;
      record the provider, status and recovery step and escalate to the
-     captain.
+     captain. While any provider reports `auth_required`, the runner denies
+     every dispatch across all vendors until the report is refreshed.
    - Read `config/claude-accounts` (and Omnigent's `claude_accounts`
-     readiness) when selecting between multiple configured Claude accounts.
+     readiness) when selecting a Claude account: repositories whose physical
+     path is under `~/workspace/guidex` must use the GuideX account
+     (`account="guidex"`, exempt from personal reserve floors); other
+     repositories use the default personal Claude login unless explicitly
+     pinned.
 4. Map `crew-dispatch.json` harness names to Firstmate workers:
    - `codex` → worker `codex` (`codex-native`)
    - `claude` → worker `claude_code` (`claude-native`)

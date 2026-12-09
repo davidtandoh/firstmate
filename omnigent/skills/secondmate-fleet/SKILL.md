@@ -25,8 +25,11 @@ description: Coordinate Mac mini Firstmate with remote Secondmate desks (such as
      safe because the `firstmate` desk sets `skills: none` to skip Bash
      Firstmate's `.claude/settings.json` hooks) via
      `sys_session_create(placement="host", host_id="d5f2b09bd5744ef39fe34b4e58a35f5f", agent_id=<firstmate_agent_id>, workspace="/home/fm/workspace/firstmate-k8", account="guidex", ...)`.
-   - **Choosing a Claude account (`account` vs `model`):** Never encode a
-     Claude account name as a `model` prefix (such as
+   - **Choosing a Claude account (`account` vs `model`):** Repositories under
+     `~/workspace/guidex` must use the GuideX Claude account
+     (`account="guidex"`); other repositories use the default personal Claude
+     login (omit `account`) unless explicitly pinned in `config/claude-accounts`.
+     Never encode a Claude account name as a `model` prefix (such as
      `claude-guidex/claude-opus-5-5`). Pass `account="guidex"` (or omit
      `account` for the host's default Claude login) on `sys_session_create`.
      Because `firstmate` uses `claude-native`, Omnigent maps `account` to the
@@ -53,6 +56,8 @@ description: Coordinate Mac mini Firstmate with remote Secondmate desks (such as
    - Send briefs and follow-ups with `sys_session_message` and inspect
      replies and completion with `sys_session_get_history` /
      `sys_session_get_info`.
+   - Nothing wakes the desk when a remote desk finishes. Before ending a
+     turn with remote work outstanding, set a timer to check it.
    - Every remote Secondmate desk and its local crewmates appear in the
      shared Omnigent Web UI side panel.
 5. **Never spawn workers with cwd at a Bash Firstmate root checkout:**

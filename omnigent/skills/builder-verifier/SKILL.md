@@ -5,6 +5,11 @@ description: Have one vendor implement a scoped change and another verify its fr
 
 # Pattern 1 · Builder and verifier
 
+Reserve full opposite-vendor review plus binary diff SHA-256 for material,
+architectural, security, or high-risk changes. For small low-risk or doc fixes,
+a single worker plus the project's deterministic `no-mistakes` gate suffices
+when the charter allows (avoiding stacked serial reviews).
+
 1. Record the base commit, acceptance contract, permitted actions and exact
    gate commands. Confirm two available model vendors. Verify the actual
    model provider when the harness can route to several vendors.
