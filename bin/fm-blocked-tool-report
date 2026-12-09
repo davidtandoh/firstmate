@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+"""Collect Omnigent policy observations into private JSONL and Markdown reports."""
+
+import argparse
+import ast
+from collections import Counter
+from contextlib import closing
+from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
+import html
+import json
+from pathlib import Path
+import re
+import shlex
+import socket
+import sqlite3
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+from threading import Timer
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+UTC = timezone.utc
+SOURCES = ("server_log", "history", "runner_log")
+VERDICT = "policy_eval_verdict:"
+RELAY = "policy_eval_relay_failure:"
+PROXY = "policy-eval proxy forward failed:"
+UNAVAILABLE = "policy evaluation unavailable"
+SCOPE = "Cannot establish the target workspace"
+MERGE = "Cannot determine merge authority"
+CONNECT_TIMEOUT = 10
+# Bound an unattended run, including the remote file scan after connecting.
+REMOTE_TIMEOUT = 90
+DEFAULT_DATA = Path.home() / ".agents/state/observation/serve/omnigent/data"
+DEFAULT_OUTPUT = Path.home() / "workspace/firstmate/data/blocked-tool-calls"
+SESSION = re.compile(r"[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+FILE_START = re.compile(r"-(\d{8}-\d{6})(?:-\d+)?\.log$")
+LOG_TIME = re.compile(r"^\s*[A-Z]+\s+(\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\s")
+SERVER = re.compile(
+    r"session=(\S+)(?: policy_workspace=\S+)? phase=(\S+) action=(deny|ask) "
+    r"policy=(\S+) reason=(.*?) tool=(\S+)$"
+)
+RELAY_FAILURE = re.compile(r"session=(\S+) hook_event=PreToolUse attempts=\d+ last_error=(.*?)(?:; falling back.*)?$")
+HOOK_ERROR = re.compile(r"^PreToolUse:([^\s]+) hook error:\s*(.*)$", re.DOTALL | re.IGNORECASE)
+SECRET_ASSIGNMENT = re.compile(r"""(?i)(?<![\w.-])[\w.-]*(?:KEY|TOKEN|SECRET|PASSWORD)[\w.-]*(?P<quote>["']?)\s*([=:])\s*""")
+QUOTED = {
+    quote: re.compile(r"(?:\\[\s\S]|[^" + quote + r"\\])*" + quote) for quote in "\"'"
+}
+SHELL_SUFFIX = re.compile(r"""(?:\\[\s\S]|[^\s"';&|<>()])+""")
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
+BARE_SECRET = re.compile(r"(?i)\bBearer\s+[^\s'\";,]+|(?:sk-|ghp_|github_pat_|os_v2_|AIza)[\w.-]+")
+LONG_SECRET = re.compile(r"(?i)[a-f0-9]{32,}|[a-z0-9+/=_-]{32,}")
+PATH_SHAPE = re.compile(r"(?:https?://|(?<![\w/])(?:[~.]?/|\.\./)|[\w.-]+/)[^\s'\";|&]+")
+ID_SHAPE = re.compile(rf"\b(?:{SESSION.pattern}|\d+)\b")
+
+# The position index bounds the call lookup to the session even if the call
+# predates the UTC window. Use the closest preceding call if IDs repeat.
+HISTORY = """
+SELECT lower(hex(o.conversation_id)), o.workspace_id, o.created_at,
+       json_extract(o.data, '$.output'),
+       (
+           SELECT c.data
+           FROM conversation_items c
+           WHERE c.workspace_id = o.workspace_id AND c.conversation_id = o.conversation_id
+             AND c.type = 2 AND c.position < o.position
+             AND json_extract(c.data, '$.call_id') = json_extract(o.data, '$.call_id')
+           ORDER BY c.position DESC, c.created_at DESC
+           LIMIT 1
+       )
+FROM conversation_items o
+WHERE o.type = 3 AND o.created_at >= ? AND o.created_at < ?
+  AND (instr(lower(o.data), 'hook error:') > 0 OR
+       instr(lower(o.data), 'blocked by policy') > 0 OR
+       instr(lower(o.data), 'policy evaluation unavailable') > 0)
+ORDER BY o.created_at, o.workspace_id, o.conversation_id, o.position
+"""
+METADATA = """
+SELECT c.title, coalesce(nullif(m.sub_agent_name, ''), a.name), h.name
+FROM conversations c
+LEFT JOIN omnigent_conversation_metadata m ON m.workspace_id = c.workspace_id AND m.id = c.id
+LEFT JOIN agents a ON a.workspace_id = c.workspace_id AND a.id = c.agent_id
+LEFT JOIN hosts h ON h.workspace_id = m.workspace_id AND h.host_id = m.host_id
+WHERE c.id = ? AND (? IS NULL OR c.workspace_id = ?)
+LIMIT 2
+"""
+
+
+def redact(value, limit=1000, *, shell=False):
+    if not isinstance(value, str):
+        return None
+    value = PRIVATE_KEY.sub("[REDACTED]", value)
+    result = []
+    cursor = 0
+    while match := SECRET_ASSIGNMENT.search(value, cursor):
+        result.extend((value[cursor:match.start()], "[REDACTED]"))
+        start = match.end()
+        quote = value[start:start + 1]
+        if shell and match[2] == "=":
+            cursor = start
+            # One shell word can concatenate quoted and unquoted fragments.
+            while cursor < len(value):
+                if value[cursor] in QUOTED:
+                    end = QUOTED[value[cursor]].match(value, cursor + 1)
+                    cursor = end.end() if end else len(value)
+                elif end := SHELL_SUFFIX.match(value, cursor):
+                    cursor = end.end()
+                else:
+                    break
+        elif quote in QUOTED:
+            end = QUOTED[quote].match(value, start + 1)
+            cursor = end.end() if end else len(value)
+        else:
+            header = re.search(r"""(['"])$""", value[:match.start()])
+            if header and not match["quote"]:
+                end = QUOTED[header[1]].match(value, start)
+                cursor = end.end() if end else len(value)
+            else:
+                end = value.find("\n", start)
+                cursor = end if end >= 0 else len(value)
+    result.append(value[cursor:])
+    text = BARE_SECRET.sub("[REDACTED]", "".join(result))
+    text = LONG_SECRET.sub("[REDACTED]", text)
+    text = re.sub(r"(?i)\bOMNIGENT_RELAY_TOKEN\b", "[REDACTED]", text)
+    return " ".join(text.split())[:limit] or None
+
+
+def string_repr(value):
+    if value == "None":
+        return None
+    if value.startswith(("'", '"')):
+        try:
+            return ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            pass
+    return value
+
+
+def decode(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def as_dict(value):
+    value = decode(value)
+    return value if isinstance(value, dict) else {}
+
+
+def log_timestamp(line, filename, zone):
+    try:
+        if re.match(r"^\d{4}-\d{2}-\d{2}[T ]", line):
+            value = line.split()[0] if line[10] == "T" else " ".join(line.split()[:2])
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return (timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=zone)).astimezone(UTC)
+        start = FILE_START.search(filename)[1]
+        stamp = LOG_TIME.match(line)[1]
+        month_day = start[4:6] + "-" + start[6:8]
+        year = int(start[:4]) + (stamp[:5] < month_day)
+        return datetime.fromisoformat(f"{year}-{stamp}").replace(tzinfo=zone).astimezone(UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def event(ts, source, sid, policy, reason, tool, outcome, *, host=None, command=None):
+    return {
+        "ts": ts.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "host": redact(host),
+        "session_id": sid.replace("-", "").lower() if sid and SESSION.fullmatch(sid) else None,
+        "session_title": None,
+        "agent": None,
+        "source": source,
+        "guard_or_policy": redact(policy),
+        "reason": redact(reason) or "Unspecified",
+        "tool": redact(tool) if tool != "None" else None,
+        "command": redact(command, 500, shell=True),
+        "outcome": outcome,
+    }
+
+
+def log_events(lines, zone, start, end, host, source):
+    for filename, line in lines:
+        ts = log_timestamp(line, filename, zone)
+        if ts is None or not start <= ts < end:
+            continue
+        if source == "server_log":
+            match = SERVER.fullmatch(line.partition(VERDICT)[2].strip())
+            if match and match[2] == "tool_call":
+                sid, _, action, policy, reason, tool = match.groups()
+                yield event(ts, source, sid, policy, string_repr(reason), tool,
+                            {"deny": "denied", "ask": "prompted"}[action])
+        elif RELAY in line:
+            match = RELAY_FAILURE.fullmatch(line.partition(RELAY)[2].strip())
+            if match:
+                yield event(ts, source, match[1], UNAVAILABLE, string_repr(match[2]), None,
+                            "prompted", host=host)
+        elif PROXY in line:
+            sid = FILE_START.sub("", Path(filename).name).removeprefix("runner-")
+            yield event(ts, source, sid, UNAVAILABLE, line.partition(PROXY)[2].strip(),
+                        None, "unknown", host=host)
+
+
+def local_lines(directory, prefix, needles, start):
+    if not directory.is_dir():
+        raise FileNotFoundError
+    for path in sorted(directory.glob(f"{prefix}-*.log")):
+        if not path.is_file() or path.stat().st_mtime < start.timestamp():
+            continue
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if any(needle in line for needle in needles):
+                    yield path.name, line
+
+
+def remote_lines(host, directory, warnings):
+    # Stream GNU grep matches. SSH stderr may contain credentials or private
+    # configuration diagnostics, so publish only a fixed warning on failure.
+    command = shlex.join([
+        "grep", "-rHZ", "--include=runner-*.log", "-e", RELAY, "-e", PROXY, "--", directory,
+    ])
+    options = [
+        "-T", "-x", "-o", "ClearAllForwardings=yes", "-o", "UpdateHostKeys=no",
+        "-o", "StrictHostKeyChecking=yes", "-o", f"ConnectTimeout={CONNECT_TIMEOUT}",
+        "-o", "BatchMode=yes",
+    ]
+    warning = "remote runner logs unavailable or incomplete"
+    try:
+        with subprocess.Popen(
+            ["ssh", *options, "--", host, command], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace",
+        ) as proc:
+            timer = Timer(REMOTE_TIMEOUT, proc.kill)
+            timer.start()
+            try:
+                for raw in proc.stdout:
+                    filename, separator, line = raw.partition("\0")
+                    if separator:
+                        yield filename, line
+                if proc.wait() not in (0, 1):
+                    warnings.append(warning)
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+    except OSError:
+        warnings.append(warning)
+
+
+def output_text(output):
+    output = decode(output)
+    if isinstance(output, list):
+        for block in output:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                yield block["text"]
+    elif isinstance(output, str):
+        yield output
+
+
+def history_events(db, start, end):
+    for sid, workspace, ts, output, call in db.execute(HISTORY, (start.timestamp(), end.timestamp())):
+        for message in output_text(output):
+            message = message.strip()
+            hook = HOOK_ERROR.fullmatch(message)
+            if hook:
+                tool, reason = hook.groups()
+                outcome = "denied"
+            elif message.lower().startswith("blocked by policy"):
+                tool, reason, outcome = None, message, "denied"
+            elif UNAVAILABLE in message[:200].lower():
+                tool, reason, outcome = None, message, "unknown"
+            else:
+                continue
+            decoded = as_dict(call)
+            arguments = as_dict(decoded.get("arguments"))
+            policy = None
+            for prefix, name in ((SCOPE, "protected_scope_guard"), (MERGE, "merge_authority_guard")):
+                if reason.startswith(prefix):
+                    policy = name
+                    break
+            if UNAVAILABLE in reason.lower():
+                policy = UNAVAILABLE
+            yield workspace, event(
+                datetime.fromtimestamp(ts, UTC), "history", sid, policy, reason,
+                decoded.get("name") or tool, outcome,
+                command=arguments.get("command") or arguments.get("cmd"),
+            )
+            break
+
+
+def table(lines, heading, column, counter, limit=None):
+    lines.extend(["", f"## {heading}", "", f"| {column} | Count |", "| --- | ---: |"])
+    for value, count in sorted(counter.items(), key=lambda item: (-item[1], item[0]))[:limit]:
+        cell = html.escape(value).replace("|", "&#124;")
+        cell = re.sub(r"([\\\x60*_[\]~])", r"\\\1", cell)
+        lines.append(f"| {cell} | {count} |")
+
+
+def observations(args, db, start, end, warnings):
+    server = local_lines(args.server_log_dir, "server", (VERDICT,), start)
+    local = local_lines(args.runner_log_dir, "runner", (RELAY, PROXY), start)
+    for row in log_events(server, args.local_zone, start, end, None, "server_log"):
+        yield None, row
+    yield from history_events(db, start, end)
+    for row in log_events(local, args.local_zone, start, end, socket.gethostname(), "runner_log"):
+        yield None, row
+    if args.remote_host:
+        remote = remote_lines(args.remote_host, args.remote_runner_dir, warnings)
+        for row in log_events(remote, args.remote_zone, start, end, args.remote_host, "runner_log"):
+            yield None, row
+    else:
+        warnings.append("remote runner collection disabled")
+
+
+def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern, warnings):
+    lines = [
+        f"# Blocked tool-call report for {day} UTC", "",
+        f"Window {start.isoformat()} to {end.isoformat()} (exclusive).",
+        f"**Total observations** {sum(counts.values())}",
+        "One record per source observation. A call can appear in more than one source.",
+    ]
+    lines.extend(f"\n> Warning: {warning}." for warning in warnings)
+    table(lines, "By source", "Source", counts)
+    table(lines, "By reason", "Reason", reasons)
+    table(lines, "By session", "Session", sessions)
+    table(lines, "Top 10 command shapes", "Shape", shapes, 10)
+    lines.extend(["", "## Suggested setup changes", ""])
+    top = sorted(reasons, key=lambda reason: (-reasons[reason], reason))[:10]
+    if any(reason.startswith(SCOPE) for reason in top):
+        detail = (" A command contained shell pattern characters, a possible guard false positive."
+                  if scope_pattern else "")
+        lines.append("- Review workspace resolution and pattern or filter arguments." + detail)
+    if any(reason.startswith(MERGE) for reason in top):
+        lines.append("- Review supported shell syntax and merge-authority configuration.")
+    if any(UNAVAILABLE in reason.lower() or reason.startswith(("ConnectTimeout", "ConnectError"))
+           for reason in top):
+        lines.append("- Check runner-to-server connectivity and policy evaluation timeouts.")
+    if not lines[-1].startswith("- "):
+        lines.append("No setup change matched the most frequent reasons.")
+    out.write("\n".join(lines) + "\n")
+
+
+def write_reports(args, day, start, end):
+    warnings = []
+    counts = Counter(dict.fromkeys(SOURCES, 0))
+    reasons, sessions, shapes = Counter(), Counter(), Counter()
+    scope_pattern = False
+    temporary = []
+    try:
+        with closing(sqlite3.connect(args.chat_db.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+
+            @lru_cache(maxsize=2048)
+            def metadata(sid, workspace):
+                if not sid:
+                    return None, None, None
+                matches = db.execute(METADATA, (bytes.fromhex(sid), workspace, workspace)).fetchall()
+                return matches[0] if len(matches) == 1 else (None, None, None)
+
+            args.output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output_root, delete=False) as out:
+                temporary.append(Path(out.name))
+                for workspace, row in observations(args, db, start, end, warnings):
+                    sid = row["session_id"]
+                    title, agent, host = metadata(sid, workspace)
+                    row["session_title"], row["agent"] = redact(title), redact(agent)
+                    row["host"] = row["host"] or redact(host)
+                    out.write(json.dumps(row, ensure_ascii=True) + "\n")
+                    counts[row["source"]] += 1
+                    reasons[row["reason"]] += 1
+                    sessions[" · ".join(filter(None, (row["session_title"], sid))) or "Unknown"] += 1
+                    command = row["command"]
+                    if command:
+                        shapes[ID_SHAPE.sub("<id>", PATH_SHAPE.sub("<path>", command))] += 1
+                        if row["reason"].startswith(SCOPE) and re.search(r"[*?\[$]", command.replace("[REDACTED]", "")):
+                            scope_pattern = True
+
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output_root, delete=False) as out:
+            temporary.append(Path(out.name))
+            write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern, warnings)
+        for path, suffix in zip(temporary, ("jsonl", "md")):
+            path.replace(args.output_root / f"{day}.{suffix}")
+    finally:
+        for path in temporary:
+            path.unlink(missing_ok=True)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(f"{day} UTC: " + ", ".join(f"{source}={counts[source]}" for source in SOURCES))
+
+
+def parse_bound(value):
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return result.replace(tzinfo=UTC) if result.tzinfo is None else result.astimezone(UTC)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser.add_argument("--date", type=date.fromisoformat, help="UTC report day and filename (default: yesterday)")
+    parser.add_argument("--since", help="inclusive ISO 8601 start (naive timestamps are UTC)")
+    parser.add_argument("--until", help="exclusive ISO 8601 end (naive timestamps are UTC)")
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA, help="local Omnigent data directory")
+    parser.add_argument("--chat-db", type=Path, help="default: DATA_DIR/chat.db")
+    parser.add_argument("--server-log-dir", type=Path, help="default: DATA_DIR/logs/server")
+    parser.add_argument("--runner-log-dir", type=Path, help="default: DATA_DIR/logs/runner")
+    parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT, help="report directory")
+    parser.add_argument("--remote-host", default="k8-fm", help="SSH destination, or empty to disable")
+    parser.add_argument("--remote-runner-dir", default="/home/fm/.omnigent/logs/runner",
+                        help="remote GNU grep scans this directory")
+    parser.add_argument("--local-log-timezone", default="UTC", help="IANA zone for local log timestamps")
+    parser.add_argument("--remote-log-timezone", default="UTC", help="IANA zone for remote log timestamps")
+    args = parser.parse_args()
+    try:
+        since = parse_bound(args.since) if args.since else None
+        day = args.date or (since.date() if since else datetime.now(UTC).date() - timedelta(days=1))
+        start = since or datetime.combine(day, time.min, UTC)
+        end = parse_bound(args.until) if args.until else datetime.combine(day + timedelta(days=1), time.min, UTC)
+        if start >= end:
+            raise ValueError
+        args.local_zone = ZoneInfo(args.local_log_timezone)
+        args.remote_zone = ZoneInfo(args.remote_log_timezone)
+    except (ValueError, OverflowError, ZoneInfoNotFoundError):
+        parser.error("use a valid UTC window with start before end and valid IANA time zones")
+
+    args.chat_db = args.chat_db or args.data_dir / "chat.db"
+    args.server_log_dir = args.server_log_dir or args.data_dir / "logs/server"
+    args.runner_log_dir = args.runner_log_dir or args.data_dir / "logs/runner"
+    try:
+        write_reports(args, day, start, end)
+    except sqlite3.Error:
+        print("error: could not query the read-only chat database", file=sys.stderr)
+        return 1
+    except OSError:
+        print("error: could not read local logs or write reports", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
