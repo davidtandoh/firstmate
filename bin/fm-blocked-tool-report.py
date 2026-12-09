@@ -86,7 +86,9 @@ COMMAND_SECRET = re.compile(
     rf"gh[ \t]+secret[ \t]+set{COMMAND_ARGS}[ \t]+(?:--body(?:=|[ \t]+)|-b(?:[ \t]+|=(?=\S)|(?=\S)))"
     rf"|redis-cli{COMMAND_ARGS}[ \t]+-a[ \t]+"
     rf"|openssl{COMMAND_ARGS}[ \t]+(?:-k[ \t]+|-pass(?:in|out)?[ \t]+(?=[\"']?pass:))"
-    rf"|htpasswd{COMMAND_ARGS}[ \t]+-[a-z]*b[a-z]*[ \t]+{ARGUMENT}[ \t]+{ARGUMENT}[ \t]+"
+    rf"|htpasswd{COMMAND_ARGS}[ \t]+-(?=[a-z]*b)(?:"
+    rf"(?=[a-z]*n)[a-z]+[ \t]+{ARGUMENT}"
+    rf"|(?![a-z]*n)[a-z]+[ \t]+{ARGUMENT}[ \t]+{ARGUMENT})[ \t]+"
     rf"|curl{COMMAND_ARGS}[ \t]+(?:-b[ \t]+|--cookie(?:=|[ \t]+))"
     rf"|set-cookie[ \t]*:[ \t]+[\w.-]+="
     rf"|aws[ \t]+configure[ \t]+set[ \t]+(?:[\w.]*\.)?aws_secret_access_key[ \t]+"
@@ -99,6 +101,7 @@ QUOTED = {
 }
 ESCAPED_QUOTE = re.compile(r"""\\+["']""")
 SHELL_SUFFIX = re.compile(r"""(?:\\[\s\S]|[^\s"';&|<>()])+""")
+SHELL_QUOTE_CONTEXT = re.compile(r"""\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|(?P<uncertain>['"#]|<<)""")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 URL_USERINFO = re.compile(r"(://)[^\s/?#@]+(?=@)")
 BARE_SECRET = re.compile(
@@ -142,30 +145,24 @@ LIMIT 2
 """
 
 
-def shell_word_end(value, start):
-    quote = None
-    escaped = False
-    for character in value[:start]:
-        if escaped:
-            escaped = False
-        elif character == chr(92) and quote != chr(39):
-            escaped = True
-        elif quote:
-            if character == quote:
-                quote = None
-        elif character in QUOTED:
-            quote = character
-    if quote:
-        cursor = start
-        while cursor < len(value):
-            if quote == chr(34) and value[cursor] == chr(92):
-                cursor += 2
-            elif value[cursor] == quote:
-                return cursor
-            else:
-                cursor += 1
-        return len(value)
+def enclosing_shell_quotes(value):
+    spans = []
+    for token in SHELL_QUOTE_CONTEXT.finditer(value):
+        if token["uncertain"]:
+            # Comments, heredocs and unmatched quotes invalidate prefix replay.
+            return ()
+        if value[token.start()] in QUOTED:
+            spans.append((token.start(), token.end() - 1))
+    return spans
+
+
+def shell_word_end(value, start, enclosing_quote=None):
+    # A quote at the secret's start always belongs to the local word scan.
+    # Otherwise, a known enclosing quote can expand the span across spaces.
     cursor = start
+    if enclosing_quote is not None and start < enclosing_quote and value[start] not in QUOTED:
+        cursor = enclosing_quote + 1
+    suffix_start = cursor
     while cursor < len(value):
         quote = value[cursor]
         if quote in QUOTED:
@@ -175,9 +172,13 @@ def shell_word_end(value, start):
             cursor = end.end()
         else:
             break
+    if suffix_start != start and cursor == suffix_start:
+        # Keep the enclosing quote when there is no attached shell word part.
+        return enclosing_quote
     return cursor
 
-def secret_end(value, match, shell):
+
+def secret_end(value, match, shell, enclosing_quote):
     start = match.end()
     if escaped := ESCAPED_QUOTE.match(value, start):
         # Match the encoded closing quote at the same level of escaping.
@@ -203,23 +204,38 @@ def secret_end(value, match, shell):
     if match.re is SECRET_ASSIGNMENT and not shell and value[start:start + 1] not in QUOTED:
         newline = value.find("\n", start)
         return newline if newline >= 0 else len(value)
-    return shell_word_end(value, start)
+    return shell_word_end(value, start, enclosing_quote)
 
 
 def redact(value, limit=1000, *, shell=False):
     if not isinstance(value, str):
         return None
+    # Leave room for collapsed whitespace while bounding the text scanned.
+    budget = 8 * limit
+    if len(value) > budget:
+        # Drop a partial word so cutting the input cannot mask its secret form.
+        while budget > 0 and not (value[budget - 1].isspace() or value[budget].isspace()):
+            budget -= 1
+        value = value[:budget]
     value = PRIVATE_KEY.sub(REDACTED, value)
     patterns = (AUTHORIZATION, PASSWORD_FLAG, COMMAND_SECRET, SECRET_FLAG, SECRET_ASSIGNMENT, WHITESPACE_SECRET)
+    matches = [pattern.search(value) for pattern in patterns]
+    quotes = iter(enclosing_shell_quotes(value))
+    quote = next(quotes, None)
     result = []
     cursor = 0
     while cursor < len(value):
-        matches = (pattern.search(value, cursor) for pattern in patterns)
         match = min((m for m in matches if m), key=lambda m: m.start(), default=None)
         if not match:
             break
+        while quote and quote[1] <= match.end():
+            quote = next(quotes, None)
+        enclosing_quote = quote[1] if quote and quote[0] < match.end() else None
         result.extend((value[cursor:match.end()], REDACTED))
-        cursor = secret_end(value, match, shell)
+        cursor = secret_end(value, match, shell, enclosing_quote)
+        for index, pending in enumerate(matches):
+            if pending and pending.start() < cursor:
+                matches[index] = patterns[index].search(value, cursor)
     result.append(value[cursor:])
     text = URL_USERINFO.sub(r"\1" + REDACTED, "".join(result))
     text = BARE_SECRET.sub(REDACTED, text)

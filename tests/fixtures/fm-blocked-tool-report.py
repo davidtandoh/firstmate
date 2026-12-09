@@ -3,12 +3,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import stat
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 import unittest
 
 REPORT = Path(sys.argv.pop(1))
@@ -156,7 +158,8 @@ class CollectorTest(unittest.TestCase):
             ("htpasswd -b file user fakeHtpasswd", "fakeHtpasswd"),
             ("htpasswd -bc file user fakeHtpasswdBc", "fakeHtpasswdBc"),
             ("htpasswd -cb file user fakeHtpasswdCb", "fakeHtpasswdCb"),
-            ("htpasswd -nb file user fakeHtpasswdNb", "fakeHtpasswdNb"),
+            ("htpasswd -nb user fakeHtpasswdNb", "fakeHtpasswdNb"),
+            ("htpasswd -Bbn user fakeHtpasswdBbn", "fakeHtpasswdBbn"),
             ("client --pass fakeLongFlag", "fakeLongFlag"),
             ("MYSQL_PWD=fakePwd mysql", "fakePwd"),
             ("TOKEN fakeBareToken", "fakeBareToken"),
@@ -185,14 +188,14 @@ class CollectorTest(unittest.TestCase):
             (r'curl -d "{\"api_key\":\"fakeJson\"}"', "fakeJson"),
             (r'curl -d "{\"api_key\":\"prefix\\\"fakeEscapedTail\"}"', "fakeEscapedTail"),
             ("mysql -pfakeMysql", "fakeMysql"),
-            ("docker exec c mysql -pFakeDockerExec", "fakeDockerExec"),
-            ("kubectl exec pod -- mysql -uroot -pFakeKubectl", "fakeKubectl"),
-            ("ssh db 'mysql -pFakeSshMysql'", "fakeSshMysql"),
-            ("bash -c 'mysql -pFakeBashMysql'", "fakeBashMysql"),
-            ("VAR=x mysql -pFakeEnvMysql", "fakeEnvMysql"),
-            ("(mysql -pFakeParenMysql)", "fakeParenMysql"),
-            ("mysqladmin -pFakeMysqladmin status", "fakeMysqladmin"),
-            ("7z x -pFake7z archive.7z", "fake7z"),
+            ("docker exec c mysql -pFakeDockerExec", "FakeDockerExec"),
+            ("kubectl exec pod -- mysql -uroot -pFakeKubectl", "FakeKubectl"),
+            ("ssh db 'mysql -pFakeSshMysql'", "FakeSshMysql"),
+            ("bash -c 'mysql -pFakeBashMysql'", "FakeBashMysql"),
+            ("VAR=x mysql -pFakeEnvMysql", "FakeEnvMysql"),
+            ("(mysql -pFakeParenMysql)", "FakeParenMysql"),
+            ("mysqladmin -pFakeMysqladmin status", "FakeMysqladmin"),
+            ("7z x -pFake7z archive.7z", "Fake7z"),
             ("mysql -h db -pFakeShape", "FakeShape"),
             ("PASSWD=fakeEnv", "fakeEnv"),
             ("DB_CREDENTIALS=fakeCreds", "fakeCreds"),
@@ -440,6 +443,55 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotEqual(self.run_report().returncode, 0)
         self.assertFalse(self.db.exists())
         self.assertEqual(self.records(), original)
+
+
+class RedactionTest(unittest.TestCase):
+    def test_quoted_secrets_after_unreliable_shell_syntax(self):
+        redact = runpy.run_path(str(REPORT))["redact"]
+        samples = (
+            "# don't leak\nexport TOKEN='a b'",
+            "# don't leak\nmysql -p'a b'",
+            "# don't leak\ndocker login -p 'a b' registry",
+            "# don't leak\ncurl -u 'user:a b' host",
+            "# don't leak\ngh secret set X --body 'a b'",
+            "cat <<EOF\nit's\nEOF\nmysql -p'a b'",
+            "echo stray' ; export TOKEN='a b'",
+            'echo "unterminated ; export API_KEY="a b"',
+        )
+        for sample in samples:
+            for shell in (True, False):
+                with self.subTest(sample=sample, shell=shell):
+                    result = redact(sample, shell=shell)
+                    self.assertIn("[REDACTED]", result)
+                    self.assertNotIn("a b", result)
+
+    def test_large_inputs_redact_within_two_seconds(self):
+        redact = runpy.run_path(str(REPORT))["redact"]
+        samples = (
+            ("attached password flags", " ".join(f"-p{i}x" for i in range(12600)), "-p[REDACTED]"),
+            ("JSON heredoc", "cat <<EOF\n{\n" + "".join(f'  "key": "value{i}",\n' for i in range(1450))
+             + "}\nEOF", '"key": [REDACTED]'),
+        )
+        for name, sample, redacted in samples:
+            with self.subTest(name=name):
+                start = perf_counter()
+                result = redact(sample, 500, shell=True)
+                elapsed = perf_counter() - start
+                print(f"{name} ({len(sample):,} bytes): {elapsed:.6f} s", flush=True)
+                self.assertLess(elapsed, 2)
+                self.assertEqual(len(result), 500)
+                self.assertIn(redacted, result)
+
+    def test_enclosing_quotes_keep_only_unattached_suffixes(self):
+        redact = runpy.run_path(str(REPORT))["redact"]
+        self.assertEqual(redact("bash -c 'mysql -psecret with spaces' ; ls", shell=True),
+                         "bash -c 'mysql -p[REDACTED]' ; ls")
+        self.assertEqual(redact("bash -c 'mysql -psecret'joined ; ls", shell=True),
+                         "bash -c 'mysql -p[REDACTED] ; ls")
+
+    def test_redaction_budget_discards_unscanned_text(self):
+        redact = runpy.run_path(str(REPORT))["redact"]
+        self.assertEqual(redact("echo" + " " * 4000 + "omitted", 500, shell=True), "echo")
 
 
 if __name__ == "__main__":
