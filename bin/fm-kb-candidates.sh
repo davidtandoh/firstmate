@@ -28,12 +28,19 @@
 # candidate was handed to another home.
 # A later record for the same candidate replaces the earlier one.
 # Each record is written to the task's metadata (state/<id>.meta, the gate's
-# source) as kb_candidate_<n>=<sha256> <outcome> <value>, where sha256 hashes
+# source) as kb_candidate_<n>=<sha256> <outcome> <value> [digest]. The first hash covers
 # the full candidate text with its outer list marker removed and whitespace collapsed.
 # A changed candidate needs a fresh outcome.
 # When this home's backlog transitions apply, each outcome is appended as one
 # line to the backlog task note; a manually edited backlog prints that line
 # for the operator to add by hand.
+#
+# For proposal IDs use the installed kb-capture/scripts/kb_queue.py verify
+# command. It resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
+# Share the proposal before filing when an exchange is configured.
+# Without kb-capture, add the marker "kb-candidate: <sha256>" on its own
+# line in data/learnings.md immediately before the nonempty lesson. Use the candidate hash printed
+# on refusal. Only this fallback path is accepted.
 #
 # `verify` is read-only and is what bin/fm-teardown.sh calls without --force.
 # It exits 0 when every listed candidate has a matching record, or 1, naming
@@ -160,8 +167,33 @@ candidate_hash() {
   printf '%s\n' "$CANDIDATE_TEXT" | sed -n "${1}p" | fm_pr_sha256 /dev/stdin
 }
 
+filing_digest() {  # <reference> <candidate-sha256>
+  local ref=$1 hash=$2 skill digest
+  for skill in "$HOME/.agents/skills/kb-capture" "$HOME/.claude/skills/kb-capture"; do
+    if [ -e "$skill" ] || [ -L "$skill" ]; then
+      [[ "$ref" =~ ^kbp-[0-9]{8}-[0-9a-f]{8}$ ]] || return 1
+      [ -f "$skill/scripts/kb_queue.py" ] || return 1
+      digest=$(python3 -B "$skill/scripts/kb_queue.py" verify "$ref") || return 1
+      [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+      printf '%s\n' "$digest"
+      return 0
+    fi
+  done
+  if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
+     [ ! -L "$DATA/learnings.md" ] && awk -v marker="kb-candidate: $hash" '
+       previous == marker && /[^[:space:]]/ && !/^kb-candidate:/ { found = 1; exit }
+       { previous = $0 }
+       END { exit !found }
+     ' "$DATA/learnings.md"; then
+    printf '%s\n' "$hash"
+    return 0
+  fi
+  printf 'No capture skill available. Record a lesson with marker kb-candidate: %s\n' "$hash" >&2
+  return 1
+}
+
 command_list() {
-  local id=$1 n=0 text outcome extracted
+  local id=$1 n=0 text outcome extracted ref
   require_task "$id"
   extracted=$(candidates "$REPORT")
   if [ -z "$extracted" ]; then
@@ -171,6 +203,7 @@ command_list() {
   while IFS= read -r text; do
     n=$((n + 1))
     outcome=$(outcome_of "$n") || fail "could not read outcome for candidate $n"
+    case "$outcome" in filed\ *) ref=${outcome#filed }; outcome="filed ${ref%% *}" ;; esac
     printf '%s\t%s\t%s\n' "$n" "$outcome" "$text"
   done <<EOF
 $extracted
@@ -178,14 +211,23 @@ EOF
 }
 
 command_verify() {
-  local id=$1 total n outcome missing='' changed=''
+  local id=$1 total n outcome missing='' changed='' filed ref digest hash
   require_task "$id"
   total=$(candidate_count)
   n=1
   while [ "$n" -le "$total" ]; do
     outcome=$(outcome_of "$n") || fail "could not read outcome for candidate $n"
     case "$outcome" in
-      filed\ ?*|declined\ ?*) ;;
+      filed\ ?*)
+        filed=${outcome#filed }
+        ref=${filed%% *}
+        hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
+        digest=$(filing_digest "$ref" "$hash") || fail "cannot verify KB filing for candidate $n"
+        # Older records carry only an ID. Resolve them too, without inventing a baseline.
+        [ "$filed" = "$ref" ] || [ "$filed" = "$ref $digest" ] ||
+          fail "KB proposal for candidate $n changed since filing"
+        ;;
+      declined\ ?*) ;;
       'changed (needing a fresh outcome)') changed="${changed}${changed:+ }$n" ;;
       *) missing="${missing}${missing:+ }$n" ;;
     esac
@@ -206,7 +248,7 @@ command_verify() {
 }
 
 command_record() {  # <outcome> <task-id> <n> <value>
-  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash
+  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash digest
   require_task "$id"
   case "$n" in ''|0*|*[!0-9]*) fail "candidate number must be a positive integer: $n" ;; esac
   case "$value" in
@@ -226,6 +268,11 @@ command_record() {  # <outcome> <task-id> <n> <value>
   esac
   hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
   record="$hash $outcome $value"
+
+  if [ "$outcome" = filed ]; then
+    digest=$(filing_digest "$value" "$hash") || fail "cannot verify KB filing for candidate $n"
+    record="$record $digest"
+  fi
 
   kind=$(meta_value kind)
   [ -n "$kind" ] || kind=ship
