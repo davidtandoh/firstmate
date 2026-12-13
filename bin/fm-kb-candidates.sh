@@ -37,11 +37,12 @@
 #
 # For proposal IDs use the installed kb-capture/scripts/kb_queue.py verify
 # command. It resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
-# Share the proposal before filing when an exchange is configured. The proposal
-# receipt contains the verifier's digest and a hash of the exchange setting.
+# Share the proposal before filing when an exchange is configured. The verifier
+# returns a receipt bound to the proposal and its exchange or local context.
 # If kb-capture is absent and section 6 routes the candidate to data/learnings.md,
-# put the marker "kb-candidate: <sha256>" on the line immediately before the
-# lesson. Use the candidate hash printed on refusal.
+# add a top-level `-` bullet with the lesson and the trailing comment
+# `<!-- kb-candidate: <sha256> -->` on the same line. Use the hash printed on
+# refusal. An entry pending capture to an external tier cannot be filed here.
 #
 # `verify` is read-only and is what bin/fm-teardown.sh calls without --force.
 # It exits 0 when every listed candidate has a matching record, or 1, naming
@@ -169,31 +170,35 @@ candidate_hash() {
 }
 
 verify_filing() {  # <reference> <candidate-sha256>
-  local ref=$1 hash=$2 skill digest exchange_hash
+  local ref=$1 hash=$2 skill receipt
   for skill in "$HOME/.agents/skills/kb-capture" "$HOME/.claude/skills/kb-capture"; do
     if [ -e "$skill" ] || [ -L "$skill" ]; then
       [ -f "$skill/scripts/kb_queue.py" ] || return 1
-      digest=$(python3 -B "$skill/scripts/kb_queue.py" verify "$ref") || return 1
-      [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-      exchange_hash=$(printf '%s' "${AGENT_KB_EXCHANGE:-}" | fm_pr_sha256 /dev/stdin) || return 1
-      printf '%s:%s\n' "$digest" "$exchange_hash"
+      receipt=$(python3 -B "$skill/scripts/kb_queue.py" verify "$ref") || return 1
+      [[ "$receipt" =~ ^[0-9a-f]{64}$ ]] || return 1
+      printf '%s\n' "$receipt"
       return 0
     fi
   done
   if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
-     [ ! -L "$DATA/learnings.md" ] && awk -v marker="kb-candidate: $hash" '
-       lesson && !/^[[:space:]]*(=+|-+)[[:space:]]*$/ { found = 1; exit }
-       {
-         lesson = previous == marker && /[^[:space:]]/ &&
-           !/^[[:space:]]*(kb-candidate:|##?#?#?#?#?([[:space:]]|$)|<!--)/ &&
-           !/^[[:space:]]*(=+|(-[[:space:]]*)+|(\*[[:space:]]*)+|(_[[:space:]]*)+)[[:space:]]*$/
-         previous = $0
+     [ ! -L "$DATA/learnings.md" ] && awk -v marker="<!-- kb-candidate: $hash -->" '
+       entry && (/^([-*+]|[0-9]+[.)]|#+)[[:blank:]]/ ||
+                 (blank && /^[^[:space:]]/)) { exit }
+       index($0, "<!--t:") { entry = 0; next }
+       /^-[[:blank:]]+/ && $0 ~ ("[[:blank:]]" marker "([[:blank:]]*<!--[^>]*-->)*[[:blank:]]*$") {
+         lesson = $0
+         sub(/^-[[:blank:]]+/, "", lesson)
+         gsub(/<!--[^>]*-->/, "", lesson)
+         entry = lesson ~ /[^[:space:]]/
        }
-       END { exit !(found || lesson) }
+       {
+         blank = /^[[:space:]]*$/
+       }
+       END { exit !entry }
      ' "$DATA/learnings.md"; then
     return 0
   fi
-  printf 'If AGENTS.md section 6 routes this candidate to data/learnings.md, record the lesson with marker kb-candidate: %s\n' "$hash" >&2
+  printf 'If AGENTS.md section 6 routes this candidate to data/learnings.md, add a lesson bullet ending with <!-- kb-candidate: %s --> on the same line\n' "$hash" >&2
   return 1
 }
 

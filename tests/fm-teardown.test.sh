@@ -2674,6 +2674,7 @@ test_kb_candidates_indented_items_counted_separately() {
 kb_fixture_capture() {
   mkdir -p "$HOME/.agents/skills/kb-capture/scripts"
   cat > "$HOME/.agents/skills/kb-capture/scripts/kb_queue.py" <<'PYTHON'
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -2682,7 +2683,9 @@ assert len(sys.argv) == 3 and sys.argv[1] == "verify"
 proposal = Path.home() / sys.argv[2]
 if not proposal.is_file():
     sys.exit("missing")
-print(proposal.read_text().strip())
+exchange = os.environ.get("AGENT_KB_EXCHANGE")
+context = os.path.realpath(exchange) if exchange else "local"
+print(hashlib.sha256(context.encode() + b"\0" + proposal.read_bytes()).hexdigest())
 if os.environ.get("KB_FIXTURE_SYNC_FAIL"):
     sys.exit("exchange sync failed")
 PYTHON
@@ -2692,7 +2695,7 @@ PYTHON
 }
 
 test_kb_candidate_reference_integrity() {
-  local case_dir ref id=kb-proposal-42 hash lesson entry
+  local case_dir ref id=kb-proposal-42 hash marker lesson entry
   case_dir=$(kb_scout_case kb-integrity)
   local HOME="$case_dir/home"
   export HOME
@@ -2714,7 +2717,8 @@ test_kb_candidate_reference_integrity() {
   cmp "$case_dir/before" "$case_dir/state/task-x1.meta" || fail "kb-integrity: mutated metadata"
   cmp "$case_dir/backlog-before" "$case_dir/data/backlog.md" || fail "kb-integrity: mutated backlog"
   run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null || fail "kb-integrity: valid filing"
-  run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "kb-integrity: same exchange refused"
+  AGENT_KB_EXCHANGE="$case_dir/./exchange" run_kb_candidates "$case_dir" verify task-x1 >/dev/null \
+    || fail "kb-integrity: equivalent exchange refused"
   for ref in '' "$case_dir/other-exchange"; do
     if AGENT_KB_EXCHANGE="$ref" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
       fail "kb-integrity: cleanup accepted a different exchange setting"
@@ -2736,12 +2740,16 @@ test_kb_candidate_reference_integrity() {
   [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task"
   mv "$HOME/.agents" "$HOME/no-capture"
   hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Verifiable lesson\n").hexdigest())')
-  lesson="kb-candidate: $hash"$'\nVerifiable lesson'
-  local invalid_entries=("kb-candidate: $hash"
-    "kb-candidate: $hash"$'\n===\n## Other learnings\nAnother lesson'
+  marker="<!-- kb-candidate: $hash -->"
+  lesson="- Verifiable lesson $marker <!--a:2026-01-01-->"
+  local invalid_entries=("- $marker <!--a:2026-01-01-->"
+    "kb-candidate: $hash"$'\n- Neighboring lesson'
+    "$marker"$'\n- Neighboring lesson'
     "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'
-    "kb-candidate: $hash"$'\nOther learnings\n---------------\nAnother lesson'
-    "kb-candidate: $(printf '%064d' 0)"$'\nVerifiable lesson')
+    "- Verifiable lesson <!-- kb-candidate: $(printf '%064d' 0) -->"
+    "$lesson <!--t:external-tier-->"
+    "- Verifiable lesson <!--t:external-tier--> $marker"
+    "$lesson"$'\n  <!--t:external-tier-->')
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
     if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
@@ -2760,9 +2768,28 @@ test_kb_candidate_reference_integrity() {
     fi
     [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after invalid learnings entry"
   done
-  printf '%s\n' "$lesson" > "$case_dir/data/learnings.md"
+  printf '%s\n' "$lesson" '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
   pass "filing and cleanup enforce proposal receipts and learnings markers"
+}
+
+test_kb_candidate_legacy_record() {
+  local case_dir hash id=kb-proposal-42
+  case_dir=$(kb_scout_case kb-legacy)
+  local HOME="$case_dir/home"
+  export HOME
+  write_kb_report "$case_dir" '- Legacy lesson'
+  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Legacy lesson\n").hexdigest())')
+  printf 'kb_candidate_1=%s filed %s\n' "$hash" "$id" >> "$case_dir/state/task-x1.meta"
+  kb_fixture_capture
+  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "kb-legacy: cleanup accepted a failed lookup"
+  fi
+  assert_present "$case_dir/state/task-x1.meta" "kb-legacy: lost task after failed lookup"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "kb-legacy: cleanup refused a resolved receiptless record"
+  assert_absent "$case_dir/state/task-x1.meta" "kb-legacy: resolved record did not retire task"
+  pass "legacy receiptless filings still require a successful lookup"
 }
 
 test_kb_candidates_changed_text_needs_fresh_outcome() {
@@ -2850,7 +2877,8 @@ test_kb_candidates_filed_and_declined_allow_cleanup() {
   kb_fixture_capture
   seed_backlog_in_flight "$case_dir" scout
   write_kb_report "$case_dir" $'- Lesson one\n- Lesson two'
-  run_kb_candidates "$case_dir" filed task-x1 1 kbp-20260101-aaaaaaaa > "$case_dir/record.out" \
+  AGENT_KB_EXCHANGE="$case_dir/exchange" \
+    run_kb_candidates "$case_dir" filed task-x1 1 kbp-20260101-aaaaaaaa > "$case_dir/record.out" \
     || fail "kb-filed-declined: filing candidate 1 failed"
   run_kb_candidates "$case_dir" declined task-x1 2 "already covered by the project docs" >> "$case_dir/record.out" \
     || fail "kb-filed-declined: declining candidate 2 failed"
@@ -2862,7 +2890,8 @@ test_kb_candidates_filed_and_declined_allow_cleanup() {
   run_kb_candidates "$case_dir" declined task-x1 3 "no such candidate" > /dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "kb-filed-declined: recording a candidate the report does not list should fail"
   rc=0
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  AGENT_KB_EXCHANGE="$case_dir/./exchange" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "kb-filed-declined: recorded candidates should allow cleanup"
   assert_absent "$case_dir/state/task-x1.meta" "kb-filed-declined: task record was not removed"
   pass "candidates filed as proposals or declined with a reason allow cleanup and land on the task note"
@@ -7045,6 +7074,7 @@ if [ "${1:-}" = --kb-candidates ]; then
   test_kb_candidates_changed_text_needs_fresh_outcome
   test_kb_candidates_unrecorded_refuses_cleanup
   test_kb_candidate_reference_integrity
+  test_kb_candidate_legacy_record
   test_kb_candidates_filed_and_declined_allow_cleanup
   test_kb_candidates_declined_with_destination_allows_cleanup
   test_kb_candidates_force_still_discards
@@ -7309,6 +7339,7 @@ test_kb_candidates_indented_items_counted_separately
 test_kb_candidates_changed_text_needs_fresh_outcome
 test_kb_candidates_unrecorded_refuses_cleanup
 test_kb_candidate_reference_integrity
+test_kb_candidate_legacy_record
 test_kb_candidates_filed_and_declined_allow_cleanup
 test_kb_candidates_declined_with_destination_allows_cleanup
 test_kb_candidates_force_still_discards
