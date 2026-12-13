@@ -2749,7 +2749,7 @@ test_kb_candidate_reference_integrity() {
   [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task"
   mv "$HOME/.agents" "$HOME/no-capture"
   marker="<!-- kb-candidate: $hash -->"
-  lesson='- Verifiable lesson mentions \\`<!--t:example-->` and `<!--` '"$marker <!-- see > runbook --> <!--a:2026-01-01-->"
+  lesson=$'- Verifiable lesson mentions \\\\`<!--t:example-->` and `<!--` '"$marker <!-- see > runbook --> <!--a:2026-01-01-->"
   local fenced_example=('  ~~~html' '  - ~~~' '  <!--t:example-->' '  ~~~')
   local relative_fences=(
     '     ~~~html' '      ~~~' '  <!--t:example-->' '     ~~~'
@@ -2769,7 +2769,7 @@ test_kb_candidate_reference_integrity() {
     "- Verifiable lesson <!-- kb-candidate: $(printf '%064d' 0) -->"
     "$lesson <!--t:external-tier-->"
     "- Verifiable lesson <!--t:external-tier--> $marker"
-    '- Use \` in snippets <!--t:external-tier--> and write \` in docs '"$marker"
+    $'- Use \\` in snippets <!--t:external-tier--> and write \\` in docs '"$marker"
     "$lesson"$'\n  <!--t:external-tier-->'
     "$lesson"$'\n      <!--t:external-tier-->'
     "$lesson"$'\n\n      <!--\n\n  <!--t:external-tier-->'
