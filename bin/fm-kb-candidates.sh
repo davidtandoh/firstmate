@@ -191,11 +191,17 @@ verify_filing() {  # <reference> <candidate-sha256>
        }
        entry && !in_comment && !fence && ($0 ~ ("^" list_prefix) || /^#+[[:blank:]]/ ||
                                         (blank && /^[^[:space:]]/)) { exit }
-       !in_comment && match($0, "^ ? ? ?(" list_prefix ")?" fence_run) {
+       !in_comment && !fence && /[^[:space:]]/ {
+         if (match($0, "^" list_prefix)) list_indent = RLENGTH
+         else if (list_indent) {
+           match($0, /^ */)
+           if (RLENGTH < list_indent) list_indent = 0
+         }
+       }
+       !in_comment && !list_indent && match($0, "^ ? ? ?" fence_run) {
          delimiter = substr($0, 1, RLENGTH)
          sub(/^ */, "", delimiter)
          if (!fence) {
-           sub("^" list_prefix, "", delimiter)
            fence = delimiter
          } else if (index(delimiter, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[[:blank:]]*$/) {
            fence = ""

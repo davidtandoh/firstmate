@@ -2766,6 +2766,7 @@ test_kb_candidate_reference_integrity() {
     "$lesson <!--t:external-tier-->"
     "- Verifiable lesson <!--t:external-tier--> $marker"
     "$lesson"$'\n  <!--t:external-tier-->'
+    "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
@@ -2773,7 +2774,7 @@ test_kb_candidate_reference_integrity() {
       fail "kb-integrity: filed an invalid learnings entry: $entry"
     fi
   done
-  printf '%s\n' "$lesson" > "$case_dir/data/learnings.md"
+  printf '%s\n' '- ~~~text' '  Unclosed example' "$lesson" > "$case_dir/data/learnings.md"
   run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null || fail "valid fallback"
   run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "verify fallback"
   grep -Fxq "kb_candidate_1=$hash filed data/learnings.md" "$case_dir/state/task-x1.meta" \
@@ -2790,6 +2791,7 @@ test_kb_candidate_reference_integrity() {
   done
   printf '%s\n' '<!-- withdrawn' '- Old lesson' '-->' '' '```markdown' '- Example lesson' '```' '' \
     '- ~~~text' '  Unrelated example' '  ~~~' '' \
+    '- ~~~text' '  Unclosed example' \
     "$lesson" '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
   pass "filing and cleanup enforce proposal receipts and learnings markers"
