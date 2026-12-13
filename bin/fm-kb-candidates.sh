@@ -189,22 +189,61 @@ verify_filing() {  # <reference> <candidate-sha256>
          fence_run = "(```+|~~~+)"
          list_prefix = "([-*+]|[0-9]+[.)])[[:blank:]]+"
        }
+       function mask_code(text,    result, token, end, tail, offset) {
+         while (match(text, /<!--|`+/)) {
+           result = result substr(text, 1, RSTART - 1)
+           token = substr(text, RSTART, RLENGTH)
+           text = substr(text, RSTART + RLENGTH)
+           if (token == "<!--") {
+             end = index(text, "-->")
+             if (!end) return result token text
+             result = result token substr(text, 1, end + 2)
+             text = substr(text, end + 3)
+             continue
+           }
+           tail = text
+           offset = 0
+           while (match(tail, /`+/)) {
+             offset += RSTART + RLENGTH - 1
+             if (RLENGTH == length(token)) break
+             tail = substr(tail, RSTART + RLENGTH)
+           }
+           if (RLENGTH == length(token)) {
+             result = result "x"
+             text = substr(text, offset + 1)
+           } else {
+             result = result token
+           }
+         }
+         return result text
+       }
+       {
+         match($0, /^ */)
+         indent = RLENGTH
+         if (fence_indent && indent < fence_indent && /[^[:space:]]/) {
+           fence = ""
+           fence_indent = 0
+         }
+       }
        entry && !in_comment && !fence && ($0 ~ ("^" list_prefix) || /^#+[[:blank:]]/ ||
                                         (blank && /^[^[:space:]]/)) { exit }
        !in_comment && !fence && /[^[:space:]]/ {
          if (match($0, "^" list_prefix)) list_indent = RLENGTH
-         else if (list_indent) {
-           match($0, /^ */)
-           if (RLENGTH < list_indent) list_indent = 0
-         }
+         else if (indent < list_indent) list_indent = 0
        }
-       !in_comment && !list_indent && match($0, "^ ? ? ?" fence_run) {
-         delimiter = substr($0, 1, RLENGTH)
-         sub(/^ */, "", delimiter)
+       !in_comment && match($0, (list_indent ? "^ *(" list_prefix ")?" : "^ ? ? ?") fence_run) {
+         delimiter = substr($0, indent + 1, RLENGTH - indent)
+         suffix = substr($0, RLENGTH + 1)
          if (!fence) {
+           fence_indent = list_indent
+           if (match(delimiter, "^" list_prefix)) {
+             fence_indent = indent + RLENGTH
+             delimiter = substr(delimiter, RLENGTH + 1)
+           }
            fence = delimiter
-         } else if (index(delimiter, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[[:blank:]]*$/) {
+         } else if (index(delimiter, fence) == 1 && suffix ~ /^[[:blank:]]*$/) {
            fence = ""
+           fence_indent = 0
          }
          next
        }
@@ -216,13 +255,14 @@ verify_filing() {  # <reference> <candidate-sha256>
            if (!match(line, /-->/)) next
            line = substr(line, RSTART + RLENGTH)
          }
+         line = mask_code(line)
          rest = line
          gsub(comment, "", rest)
          in_comment = index(rest, "<!--")
        }
        index(line, "<!--t:") { entry = 0; next }
        hidden { next }
-       /^-[[:blank:]]+/ && $0 ~ ("[[:blank:]]" marker "([[:blank:]]*" comment ")*[[:blank:]]*$") {
+       /^-[[:blank:]]+/ && line ~ ("[[:blank:]]" marker "([[:blank:]]*" comment ")*[[:blank:]]*$") {
          sub(/^-[[:blank:]]+/, "", rest)
          entry = rest ~ /[^[:space:]]/ && rest !~ ("^[[:blank:]]*" fence_run)
        }
