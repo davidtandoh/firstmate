@@ -2,12 +2,12 @@
 # fm-kb-candidates.sh - record what happened to each knowledge-base candidate a
 # worker's report lists, and verify that every one is accounted for.
 #
-# The capture policy is owned by .agents/skills/ship-landing/SKILL.md: before
-# cleanup firstmate files each candidate in data/<id>/report.md's
-# `## Knowledge-base candidates` section as a proposal, or declines it with a
-# reason. This script supplies the durable record of that outcome and the
-# completion gate bin/fm-teardown.sh runs, so a skipped filing step refuses
-# cleanup instead of silently losing the candidates.
+# .agents/skills/ship-landing/SKILL.md owns the capture and recovery procedure.
+# The `## Knowledge-base candidates` section of data/<id>/report.md supplies
+# the candidate list. The recorder preserves each outcome, and normal ship and
+# scout teardown checks those outcomes before retiring the task. An unresolved
+# outcome keeps the task available for recovery.
+#
 #
 # Usage:
 #   fm-kb-candidates.sh list <task-id>
@@ -35,20 +35,22 @@
 # line to the backlog task note; a manually edited backlog prints that line
 # for the operator to add by hand.
 #
-# For proposal IDs use the installed kb-capture/scripts/kb_queue.py verify
-# command. It resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
-# The watcher must inherit the same settings as the filing shell. Restart it
-# through the home-scoped supervision protocol after changing either setting.
-# Share the proposal before filing when an exchange is configured. The verifier
-# returns a receipt bound to the proposal and its exchange or local context.
+# Before recording a proposal, run the installed kb-capture/scripts/kb_queue.py
+# verify command, which resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
+# The command must succeed and return a 64-character lowercase hexadecimal
+# receipt bound to the proposal and its exchange or local context. Store the
+# receipt exactly as returned. See ship-landing for exchange and watcher setup.
 # If kb-capture is absent and section 6 routes the candidate to data/learnings.md,
-# add a top-level `-` bullet with the lesson and the trailing comment
-# `<!-- kb-candidate: <sha256> -->` on the same line. Use the hash printed on
-# refusal. An entry pending capture to an external tier cannot be filed here.
+# the path must point directly to a regular file. Add a visible, nonempty
+# top-level `-` lesson bullet with `<!-- kb-candidate: <sha256> -->` at the end
+# of the lesson line. Use the hash printed on refusal and keep the marker with
+# the lesson until cleanup.
 #
-# `verify` is read-only and is what bin/fm-teardown.sh calls without --force.
-# It exits 0 when every listed candidate has a matching record, or 1, naming
-# each unaccounted candidate and the commands that resolve it.
+# Normal teardown calls `verify` without changing the Firstmate filing record.
+# Each candidate needs a matching decline or a filing that verifies again.
+# A proposal must still resolve and return the stored receipt, if one exists.
+# An older ID-only record passes with a successful lookup. A learnings filing
+# must still pass the same local check. `verify` exits 1 if any check fails.
 # `list` prints each candidate's number, outcome, and first line; changed text
 # is labeled `changed (needing a fresh outcome)`, and absent outcomes `unrecorded`.
 #

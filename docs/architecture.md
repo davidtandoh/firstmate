@@ -597,7 +597,7 @@ For manual project initialization, [`bin/fm-ensure-agents-md.sh`](../bin/fm-ensu
 
 `/stow` sweeps the current session for durable knowledge that only exists in conversation and routes each finding to the most specific disk home.
 The destination for each kind of knowledge, including project-intrinsic knowledge, is owned by [`AGENTS.md` section 6](../AGENTS.md#6-project-and-knowledge-management).
-Worker-report capture follows [`ship-landing`](../.agents/skills/ship-landing/SKILL.md); `fm-teardown.sh` calls [`fm-kb-candidates.sh`](../bin/fm-kb-candidates.sh) to check recorded outcomes before retiring ship or scout tasks, and the recorder uses `fm-backlog-transition-lib.sh` to append task-note outcomes.
+Worker-report capture and normal cleanup use [knowledge-base filing verification](#knowledge-base-filing-verification).
 Memory writes use inspect-then-update rather than blind append; the internal [`stow` skill](../.agents/skills/stow/SKILL.md) owns tier markers, decay, cold archival, and offload.
 The same pass also persists open-work record state the session is holding - filing a thread that was never recorded and correcting one the session knows went stale - bounded to the open work that session is actually holding.
 It is deliberately not a reconciliation of durable records against repository or PR reality: its input is the volatile context, so it can only preserve what the session still knows, and no reconciliation that outlives a session exists today.
@@ -637,38 +637,13 @@ Use `/stow` before an intentional reset when the conversation may hold durable k
 The current watcher reliability work combines always-on bash triage with a durable queue for actionable wakes, generation-bound post-handling acknowledgement, deterministic re-arm recovery after watcher downtime, a race-proof singleton lock, duplicate self-eviction, drain-time liveness assertion, and a self-verifying tracked-child arm wrapper.
 The away posture is the record `bin/fm-afk-contract.sh` owns; see [supervision-host.md](supervision-host.md) for the non-Pi away session and the `/afk` skill for the remaining daemon-backed harnesses.
 
-## Decision record for knowledge-base filing
+## Knowledge-base filing verification
 
-Firstmate owns the worker report and its disposition. The capture skill
-owns proposal identity, synchronization and approval. A single word in
-task metadata can outlive the file it names. A syntactic check alone
-therefore cannot establish that filing succeeded.
+Firstmate owns the worker report and the record of how each candidate was handled.
+The external Personal Agent Kit (PAK) capture skill owns proposal creation, identity, synchronization, verification, and approval.
+A recorded ID can outlive its proposal or resolve to a replacement, so Firstmate relies on the verifier's receipt to bind a new filing to the proposal it originally resolved.
 
-### Filing specification
-
-Before recording a proposal and again before normal cleanup, ask the
-installed capture verifier to resolve the identifier against the
-configured knowledge base. Retain the verifier's receipt alongside the
-candidate hash for new proposals. The verifier binds the receipt to the
-proposal and its exchange or local context. Normal cleanup requires the
-same receipt. Older identifier-only records require a successful lookup.
-Missing, changed or unverifiable proposals block cleanup. Never apply a
-proposal here.
-
-Automatic cleanup inherits the watcher's environment. Give the watcher
-the same `AGENT_KB_PATH` and `AGENT_KB_EXCHANGE` settings as the filing
-shell. After changing either setting, restart the home-scoped watcher
-through the active harness's supervision protocol.
-
-A home without `kb-capture` follows the routing in `AGENTS.md` section 6,
-including external tiers that the home declares. For candidates assigned
-to local learnings, filing and cleanup require the matching candidate comment
-on the same line as the visible, nonempty lesson bullet. An entry pending external
-capture cannot satisfy this check. A broken capture installation requires
-repair. A reasoned decline remains valid and names the destination after
-handoff or capture to another owner. A report with no candidates requires
-no lookup. Preserve the explicit discard path.
-
-Use isolated teardown tests to exercise loss, replacement, absence of
-capture and changed candidate text. Revisit if a coordinator other than
-Firstmate takes ownership of filing.
+Normal ship and scout teardown delegates outcome checks to [`fm-kb-candidates.sh`](../bin/fm-kb-candidates.sh), whose header owns the filing record and verification rules.
+The recorder uses `fm-backlog-transition-lib.sh` to append task-note outcomes.
+See [`ship-landing`](../.agents/skills/ship-landing/SKILL.md) for capture, watcher setup, and recovery before cleanup.
+The [teardown regression suite](../tests/fm-teardown.test.sh) exercises this boundary with an isolated capture verifier double.

@@ -183,7 +183,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |
 | `fm-teardown.sh`         | Fail-closed teardown: return landed ship worktrees, require completed scout deliverables, retire secondmate homes |
 | [`fm-task-retention.sh`](../bin/fm-task-retention.sh) | Manage the [task scratch lifecycle](configuration.md#task-scratch-retention-configtask-retention) |
-| `fm-kb-candidates.sh`    | Record each worker-report knowledge-base candidate as filed or declined, and verify none is left before cleanup |
+| [`fm-kb-candidates.sh`](../bin/fm-kb-candidates.sh) | Record filed or declined knowledge-base candidates and recheck filings before normal cleanup |
 | [`fm-task-proc-lib.sh`](../bin/fm-task-proc-lib.sh) | Share per-job browser identity and close task-owned leftover processes during teardown |
 | `fm-harness.sh`          | Detect the running harness, resolve crew or secondmate harness, model, and effort, and validate the native-only `ultra` effort |
 | `fm-lock.sh`             | Per-home firstmate session lock                                                      |
