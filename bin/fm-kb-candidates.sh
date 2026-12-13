@@ -37,6 +37,8 @@
 #
 # For proposal IDs use the installed kb-capture/scripts/kb_queue.py verify
 # command. It resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
+# The watcher must inherit the same settings as the filing shell. Restart it
+# through the home-scoped supervision protocol after changing either setting.
 # Share the proposal before filing when an exchange is configured. The verifier
 # returns a receipt bound to the proposal and its exchange or local context.
 # If kb-capture is absent and section 6 routes the candidate to data/learnings.md,
@@ -183,6 +185,25 @@ verify_filing() {  # <reference> <candidate-sha256>
   if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
      [ ! -L "$DATA/learnings.md" ] && awk -v marker="<!-- kb-candidate: $hash -->" '
        BEGIN { comment = "<!--([^-]|-[^-]|--+[^>-])*--+>" }
+       !in_comment && match($0, /^ ? ? ?(```+|~~~+)/) {
+         delimiter = substr($0, 1, RLENGTH)
+         sub(/^ */, "", delimiter)
+         if (!fence) fence = delimiter
+         else if (index(delimiter, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[[:blank:]]*$/) fence = ""
+         next
+       }
+       fence { next }
+       in_comment || /<!--/ {
+         hidden = in_comment
+         rest = $0
+         if (hidden) {
+           if (!match(rest, /-->/)) next
+           rest = substr(rest, RSTART + RLENGTH)
+         }
+         gsub(comment, "", rest)
+         in_comment = index(rest, "<!--")
+         if (hidden) next
+       }
        entry && (/^([-*+]|[0-9]+[.)]|#+)[[:blank:]]/ ||
                  (blank && /^[^[:space:]]/)) { exit }
        index($0, "<!--t:") { entry = 0; next }
@@ -233,7 +254,12 @@ command_verify() {
         filed=${outcome#filed }
         ref=${filed%% *}
         hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
-        receipt=$(verify_filing "$ref" "$hash" 2>/dev/null) || fail "cannot verify KB filing for candidate $n"
+        if ! receipt=$(verify_filing "$ref" "$hash" 2>/dev/null); then
+          if [ "$ref" = data/learnings.md ]; then
+            fail "check the local learnings lesson and marker for candidate $n"
+          fi
+          fail "cannot verify KB filing for candidate $n"
+        fi
         # Older records carry only an ID. Resolve them too, without inventing a baseline.
         [ "$filed" = "$ref" ] || [ "$filed" = "$ref${receipt:+ $receipt}" ] ||
           fail "KB proposal for candidate $n changed since filing"

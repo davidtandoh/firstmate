@@ -2753,6 +2753,9 @@ test_kb_candidate_reference_integrity() {
   local invalid_entries=("- $marker <!--a:2026-01-01-->"
     "- <!-- moved > see runbook --> $marker"
     "- $marker <!-- moved > see runbook -->"
+    $'<!-- withdrawn\n'"$lesson"$'\n-->'
+    $'```markdown\n'"$lesson"$'\n```'
+    $'  ~~~~markdown\n~~~\n'"$lesson"$'\n  ~~~~'
     "kb-candidate: $hash"$'\n- Neighboring lesson'
     "$marker"$'\n- Neighboring lesson'
     "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'
@@ -2773,12 +2776,16 @@ test_kb_candidate_reference_integrity() {
     || fail "kb-integrity: learnings record must carry only the candidate hash and reference"
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
-    if run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    if run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
       fail "kb-integrity: cleanup accepted an invalid learnings entry: $entry"
     fi
+    refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+    [ "$refusal" = 'REFUSED: check the local learnings lesson and marker for candidate 1' ] \
+      || fail "kb-integrity: first refusal line did not identify the local fallback problem: $refusal"
     [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after invalid learnings entry"
   done
-  printf '%s\n' "$lesson" '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
+  printf '%s\n' '<!-- withdrawn' '- Old lesson' '-->' '' '```markdown' '- Example lesson' '```' '' \
+    "$lesson" '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
   pass "filing and cleanup enforce proposal receipts and learnings markers"
 }

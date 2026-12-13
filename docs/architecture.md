@@ -655,10 +655,15 @@ same receipt. Older identifier-only records require a successful lookup.
 Missing, changed or unverifiable proposals block cleanup. Never apply a
 proposal here.
 
+Automatic cleanup inherits the watcher's environment. Give the watcher
+the same `AGENT_KB_PATH` and `AGENT_KB_EXCHANGE` settings as the filing
+shell. After changing either setting, restart the home-scoped watcher
+through the active harness's supervision protocol.
+
 A home without `kb-capture` follows the routing in `AGENTS.md` section 6,
 including external tiers that the home declares. For candidates assigned
 to local learnings, filing and cleanup require the matching candidate comment
-on the same line as the nonempty lesson bullet. An entry pending external
+on the same line as the visible, nonempty lesson bullet. An entry pending external
 capture cannot satisfy this check. A broken capture installation requires
 repair. A reasoned decline remains valid and names the destination after
 handoff or capture to another owner. A report with no candidates requires
