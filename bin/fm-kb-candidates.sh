@@ -224,6 +224,7 @@ verify_filing() {  # <reference> <candidate-sha256>
        {
          match($0, /^ */)
          indent = RLENGTH
+         content = substr($0, indent + 1)
          if (fence_indent && indent < fence_indent && /[^[:space:]]/) {
            fence = ""
            fence_indent = 0
@@ -236,16 +237,19 @@ verify_filing() {  # <reference> <candidate-sha256>
            delete list_indents[depth]
            depth--
          }
-         if ((!indent || depth) && match(substr($0, indent + 1), "^" list_prefix)) {
-           list_indents[++depth] = indent + RLENGTH
+         if ((!indent || depth) && indent - (depth ? list_indents[depth] : 0) <= 3 &&
+             match(content, "^" list_prefix)) {
+           indent += RLENGTH
+           list_indents[++depth] = indent
+           content = substr(content, RLENGTH + 1)
          }
        }
-       !in_comment && match($0, (depth ? "^ *(" list_prefix ")?" : "^ ? ? ?") fence_run) {
-         delimiter = substr($0, indent + 1, RLENGTH - indent)
-         suffix = substr($0, RLENGTH + 1)
+       !in_comment && indent - (fence ? fence_indent : (depth ? list_indents[depth] : 0)) <= 3 &&
+         match(content, "^" fence_run) {
+         delimiter = substr(content, 1, RLENGTH)
+         suffix = substr(content, RLENGTH + 1)
          if (!fence) {
            fence_indent = depth ? list_indents[depth] : 0
-           sub("^" list_prefix, "", delimiter)
            fence = delimiter
          } else if (index(delimiter, fence) == 1 && suffix ~ /^[[:blank:]]*$/) {
            fence = ""

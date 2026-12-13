@@ -2751,6 +2751,9 @@ test_kb_candidate_reference_integrity() {
   marker="<!-- kb-candidate: $hash -->"
   lesson='- Verifiable lesson mentions \\`<!--t:example-->` and `<!--` '"$marker <!-- see > runbook --> <!--a:2026-01-01-->"
   local fenced_example=('  ~~~html' '  - ~~~' '  <!--t:example-->' '  ~~~')
+  local relative_fences=(
+    '     ~~~html' '      ~~~' '  <!--t:example-->' '     ~~~'
+    '     - ~~~html' '       <!--t:example-->' '       ~~~')
   local invalid_entries=("- $marker <!--a:2026-01-01-->"
     "- <!-- moved > see runbook --> $marker"
     "- $marker <!-- moved > see runbook -->"
@@ -2770,6 +2773,9 @@ test_kb_candidate_reference_integrity() {
     "$lesson"$'\n  <!--t:external-tier-->'
     "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  - Nested example\n    ~~~html\n    example\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n      ~~~html\n\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n      - ~~~html\n        example\n  <!--t:external-tier-->'
+    "$lesson"$'\n  ~~~html\n  example\n     ~~~\n  <!--t:external-tier-->'
     "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
   local depth_case deepest restored level fence_indent
   local nested_lines=() restored_examples=()
@@ -2792,7 +2798,8 @@ test_kb_candidate_reference_integrity() {
       fail "kb-integrity: filed an invalid learnings entry: $entry"
     fi
   done
-  printf '%s\n' '- Example' '  ~~~html' '  <!--' "$lesson" "${fenced_example[@]}" > "$case_dir/data/learnings.md"
+  printf '%s\n' '- Example' '  ~~~html' '  <!--' "$lesson" "${fenced_example[@]}" \
+    "${relative_fences[@]}" > "$case_dir/data/learnings.md"
   run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null || fail "valid fallback"
   run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "verify fallback"
   grep -Fxq "kb_candidate_1=$hash filed data/learnings.md" "$case_dir/state/task-x1.meta" \
@@ -2813,6 +2820,7 @@ test_kb_candidate_reference_integrity() {
     "$lesson" '  - ~~~html' '    <!--t:example-->' '    ~~~' \
     '  - Nested example' '    ~~~html' '    <!--t:example-->' '    ~~~' \
     "${fenced_example[@]}" \
+    "${relative_fences[@]}" \
     "${restored_examples[@]}" \
     '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
