@@ -648,14 +648,18 @@ therefore cannot establish that filing succeeded.
 
 Before recording a proposal and again before normal cleanup, ask the
 installed capture verifier to resolve the identifier against the
-configured knowledge base. Require its content digest and retain it
-alongside the existing candidate hash for new filings. For older
+configured knowledge base. Retain its content digest and a hash of the
+exchange setting alongside the candidate hash for new proposals. Normal
+cleanup must match both parts of the receipt. For older
 identifier-only records require a successful lookup. Missing, changed
 or unverifiable proposals block cleanup. Never apply a proposal here.
 
-A home without capture may reference a local learnings entry with the
-matching candidate hash. A broken installation must not silently take
-that route. A reasoned decline remains valid. A report with no candidates
+A home without `kb-capture` follows the routing in `AGENTS.md` section 6,
+including external tiers that the home declares. For candidates assigned
+to local learnings, filing and cleanup require the matching marker followed
+by a nonempty lesson. A broken capture installation requires repair. A
+reasoned decline remains valid and names the destination after handoff or
+capture to another owner. A report with no candidates
 requires no lookup. Preserve the explicit discard path.
 
 Use isolated teardown tests to exercise loss, replacement, absence of

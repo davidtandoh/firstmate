@@ -23,12 +23,12 @@
 # and a task with no report or no such section has nothing to account for.
 #
 # `filed` records the proposal id the home's capture flow returned, or the
-# one-word file a home without that flow routed the candidate to.
+# local learnings entry a home without that flow routed under AGENTS.md section 6.
 # `declined` records a one-line reason, including the destination when the
 # candidate was handed to another home.
 # A later record for the same candidate replaces the earlier one.
 # Each record is written to the task's metadata (state/<id>.meta, the gate's
-# source) as kb_candidate_<n>=<sha256> <outcome> <value> [digest]. The first hash covers
+# source) as kb_candidate_<n>=<sha256> <outcome> <value> [receipt]. The first hash covers
 # the full candidate text with its outer list marker removed and whitespace collapsed.
 # A changed candidate needs a fresh outcome.
 # When this home's backlog transitions apply, each outcome is appended as one
@@ -37,10 +37,11 @@
 #
 # For proposal IDs use the installed kb-capture/scripts/kb_queue.py verify
 # command. It resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
-# Share the proposal before filing when an exchange is configured.
-# Without kb-capture, add the marker "kb-candidate: <sha256>" on its own
-# line in data/learnings.md immediately before the nonempty lesson. Use the candidate hash printed
-# on refusal. Only this fallback path is accepted.
+# Share the proposal before filing when an exchange is configured. The proposal
+# receipt contains the verifier's digest and a hash of the exchange setting.
+# If kb-capture is absent and section 6 routes the candidate to data/learnings.md,
+# put the marker "kb-candidate: <sha256>" on the line immediately before the
+# lesson. Use the candidate hash printed on refusal.
 #
 # `verify` is read-only and is what bin/fm-teardown.sh calls without --force.
 # It exits 0 when every listed candidate has a matching record, or 1, naming
@@ -167,28 +168,32 @@ candidate_hash() {
   printf '%s\n' "$CANDIDATE_TEXT" | sed -n "${1}p" | fm_pr_sha256 /dev/stdin
 }
 
-filing_digest() {  # <reference> <candidate-sha256>
-  local ref=$1 hash=$2 skill digest
+verify_filing() {  # <reference> <candidate-sha256>
+  local ref=$1 hash=$2 skill digest exchange_hash
   for skill in "$HOME/.agents/skills/kb-capture" "$HOME/.claude/skills/kb-capture"; do
     if [ -e "$skill" ] || [ -L "$skill" ]; then
-      [[ "$ref" =~ ^kbp-[0-9]{8}-[0-9a-f]{8}$ ]] || return 1
       [ -f "$skill/scripts/kb_queue.py" ] || return 1
       digest=$(python3 -B "$skill/scripts/kb_queue.py" verify "$ref") || return 1
       [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
-      printf '%s\n' "$digest"
+      exchange_hash=$(printf '%s' "${AGENT_KB_EXCHANGE:-}" | fm_pr_sha256 /dev/stdin) || return 1
+      printf '%s:%s\n' "$digest" "$exchange_hash"
       return 0
     fi
   done
   if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
      [ ! -L "$DATA/learnings.md" ] && awk -v marker="kb-candidate: $hash" '
-       previous == marker && /[^[:space:]]/ && !/^kb-candidate:/ { found = 1; exit }
-       { previous = $0 }
-       END { exit !found }
+       lesson && !/^[[:space:]]*(=+|-+)[[:space:]]*$/ { found = 1; exit }
+       {
+         lesson = previous == marker && /[^[:space:]]/ &&
+           !/^[[:space:]]*(kb-candidate:|##?#?#?#?#?([[:space:]]|$)|<!--)/ &&
+           !/^[[:space:]]*(=+|(-[[:space:]]*)+|(\*[[:space:]]*)+|(_[[:space:]]*)+)[[:space:]]*$/
+         previous = $0
+       }
+       END { exit !(found || lesson) }
      ' "$DATA/learnings.md"; then
-    printf '%s\n' "$hash"
     return 0
   fi
-  printf 'No capture skill available. Record a lesson with marker kb-candidate: %s\n' "$hash" >&2
+  printf 'If AGENTS.md section 6 routes this candidate to data/learnings.md, record the lesson with marker kb-candidate: %s\n' "$hash" >&2
   return 1
 }
 
@@ -211,7 +216,7 @@ EOF
 }
 
 command_verify() {
-  local id=$1 total n outcome missing='' changed='' filed ref digest hash
+  local id=$1 total n outcome missing='' changed='' filed ref receipt hash
   require_task "$id"
   total=$(candidate_count)
   n=1
@@ -222,9 +227,9 @@ command_verify() {
         filed=${outcome#filed }
         ref=${filed%% *}
         hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
-        digest=$(filing_digest "$ref" "$hash") || fail "cannot verify KB filing for candidate $n"
+        receipt=$(verify_filing "$ref" "$hash") || fail "cannot verify KB filing for candidate $n"
         # Older records carry only an ID. Resolve them too, without inventing a baseline.
-        [ "$filed" = "$ref" ] || [ "$filed" = "$ref $digest" ] ||
+        [ "$filed" = "$ref" ] || [ "$filed" = "$ref${receipt:+ $receipt}" ] ||
           fail "KB proposal for candidate $n changed since filing"
         ;;
       declined\ ?*) ;;
@@ -248,7 +253,7 @@ command_verify() {
 }
 
 command_record() {  # <outcome> <task-id> <n> <value>
-  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash digest
+  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash receipt
   require_task "$id"
   case "$n" in ''|0*|*[!0-9]*) fail "candidate number must be a positive integer: $n" ;; esac
   case "$value" in
@@ -270,8 +275,8 @@ command_record() {  # <outcome> <task-id> <n> <value>
   record="$hash $outcome $value"
 
   if [ "$outcome" = filed ]; then
-    digest=$(filing_digest "$value" "$hash") || fail "cannot verify KB filing for candidate $n"
-    record="$record $digest"
+    receipt=$(verify_filing "$value" "$hash") || fail "cannot verify KB filing for candidate $n"
+    record="$record${receipt:+ $receipt}"
   fi
 
   kind=$(meta_value kind)

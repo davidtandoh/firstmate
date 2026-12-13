@@ -2674,21 +2674,30 @@ test_kb_candidates_indented_items_counted_separately() {
 kb_fixture_capture() {
   mkdir -p "$HOME/.agents/skills/kb-capture/scripts"
   cat > "$HOME/.agents/skills/kb-capture/scripts/kb_queue.py" <<'PYTHON'
+import os
 import sys
 from pathlib import Path
 
-assert sys.argv[1] == "verify"
-print((Path.home() / sys.argv[2]).read_text().strip() if (Path.home() / sys.argv[2]).is_file() else "missing")
+assert len(sys.argv) == 3 and sys.argv[1] == "verify"
+proposal = Path.home() / sys.argv[2]
+if not proposal.is_file():
+    sys.exit("missing")
+print(proposal.read_text().strip())
+if os.environ.get("KB_FIXTURE_SYNC_FAIL"):
+    sys.exit("exchange sync failed")
 PYTHON
   printf '%064d\n' 1 > "$HOME/kbp-20260101-aaaaaaaa"
   printf '%064d\n' 2 > "$HOME/kbp-20260101-bbbbbbbb"
+  printf '%064d\n' 3 > "$HOME/kb-proposal-42"
 }
 
 test_kb_candidate_reference_integrity() {
-  local case_dir id=kbp-20260101-aaaaaaaa
+  local case_dir ref id=kb-proposal-42 hash lesson entry
   case_dir=$(kb_scout_case kb-integrity)
   local HOME="$case_dir/home"
   export HOME
+  local AGENT_KB_EXCHANGE="$case_dir/exchange"
+  export AGENT_KB_EXCHANGE
   seed_backlog_in_flight "$case_dir" scout
   write_kb_report "$case_dir" '- Verifiable lesson'
   kb_fixture_capture
@@ -2699,10 +2708,24 @@ test_kb_candidate_reference_integrity() {
       fail "kb-integrity: accepted unresolved $ref"
     fi
   done
+  if KB_FIXTURE_SYNC_FAIL=1 run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null 2>&1; then
+    fail "kb-integrity: filed a digest from a failed sync"
+  fi
   cmp "$case_dir/before" "$case_dir/state/task-x1.meta" || fail "kb-integrity: mutated metadata"
   cmp "$case_dir/backlog-before" "$case_dir/data/backlog.md" || fail "kb-integrity: mutated backlog"
   run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null || fail "kb-integrity: valid filing"
-  printf '%064d\n' 3 > "$HOME/$id"
+  run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "kb-integrity: same exchange refused"
+  for ref in '' "$case_dir/other-exchange"; do
+    if AGENT_KB_EXCHANGE="$ref" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+      fail "kb-integrity: cleanup accepted a different exchange setting"
+    fi
+    [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after exchange mismatch"
+  done
+  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "kb-integrity: cleanup accepted a digest from a failed sync"
+  fi
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after sync failure"
+  printf '%064d\n' 4 > "$HOME/$id"
   if run_kb_candidates "$case_dir" verify task-x1 >/dev/null 2>&1; then
     fail "kb-integrity: accepted replacement"
   fi
@@ -2712,16 +2735,34 @@ test_kb_candidate_reference_integrity() {
   fi
   [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task"
   mv "$HOME/.agents" "$HOME/no-capture"
-  local hash
-  hash=$(grep '^kb_candidate_1=' "$case_dir/state/task-x1.meta" | tail -1 | cut -d= -f2 | cut -d' ' -f1)
-  printf 'kb-candidate: %s\n' "$hash" > "$case_dir/data/learnings.md"
-  if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
-    fail "kb-integrity: accepted empty fallback"
-  fi
-  printf 'Verifiable lesson\n' >> "$case_dir/data/learnings.md"
+  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Verifiable lesson\n").hexdigest())')
+  lesson="kb-candidate: $hash"$'\nVerifiable lesson'
+  local invalid_entries=("kb-candidate: $hash"
+    "kb-candidate: $hash"$'\n===\n## Other learnings\nAnother lesson'
+    "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'
+    "kb-candidate: $hash"$'\nOther learnings\n---------------\nAnother lesson'
+    "kb-candidate: $(printf '%064d' 0)"$'\nVerifiable lesson')
+  for entry in "${invalid_entries[@]}"; do
+    printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
+    if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
+      fail "kb-integrity: filed an invalid learnings entry: $entry"
+    fi
+  done
+  printf '%s\n' "$lesson" > "$case_dir/data/learnings.md"
   run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null || fail "valid fallback"
   run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "verify fallback"
-  pass "filing and cleanup check the stored proposal and its digest"
+  grep -Fxq "kb_candidate_1=$hash filed data/learnings.md" "$case_dir/state/task-x1.meta" \
+    || fail "kb-integrity: learnings record must carry only the candidate hash and reference"
+  for entry in "${invalid_entries[@]}"; do
+    printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
+    if run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+      fail "kb-integrity: cleanup accepted an invalid learnings entry: $entry"
+    fi
+    [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after invalid learnings entry"
+  done
+  printf '%s\n' "$lesson" > "$case_dir/data/learnings.md"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
+  pass "filing and cleanup enforce proposal receipts and learnings markers"
 }
 
 test_kb_candidates_changed_text_needs_fresh_outcome() {
