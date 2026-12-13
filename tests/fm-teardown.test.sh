@@ -2769,6 +2769,7 @@ test_kb_candidate_reference_integrity() {
     '- Use \` in snippets <!--t:external-tier--> and write \` in docs '"$marker"
     "$lesson"$'\n  <!--t:external-tier-->'
     "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
+    "$lesson"$'\n  - Nested example\n    ~~~html\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
@@ -2795,6 +2796,7 @@ test_kb_candidate_reference_integrity() {
     '- ~~~html' '  <!--' '  ~~~' '' \
     '- ~~~text' '  Unclosed example' \
     "$lesson" '  - ~~~html' '    <!--t:example-->' '    ~~~' \
+    '  - Nested example' '    ~~~html' '    <!--t:example-->' '    ~~~' \
     "${fenced_example[@]}" \
     '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
