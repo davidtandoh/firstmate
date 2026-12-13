@@ -190,10 +190,14 @@ verify_filing() {  # <reference> <candidate-sha256>
          list_prefix = "([-*+]|[0-9]+[.)])[[:blank:]]+"
        }
        function mask_code(text,    result, token, end, tail, offset) {
-         while (match(text, /<!--|`+/)) {
+         while (match(text, /\\\\|\\`|<!--|`+/)) {
            result = result substr(text, 1, RSTART - 1)
            token = substr(text, RSTART, RLENGTH)
            text = substr(text, RSTART + RLENGTH)
+           if (substr(token, 1, 1) == "\\") {
+             result = result token
+             continue
+           }
            if (token == "<!--") {
              end = index(text, "-->")
              if (!end) return result token text
