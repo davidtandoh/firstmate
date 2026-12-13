@@ -232,20 +232,20 @@ verify_filing() {  # <reference> <candidate-sha256>
        entry && !in_comment && !fence && ($0 ~ ("^" list_prefix) || /^#+[[:blank:]]/ ||
                                         (blank && /^[^[:space:]]/)) { exit }
        !in_comment && !fence && /[^[:space:]]/ {
-         if (indent < nested_indent) nested_indent = 0
-         if (match($0, "^" list_prefix)) list_indent = RLENGTH
-         else if (indent < list_indent) list_indent = 0
-         else if (list_indent && match($0, "^ +" list_prefix)) nested_indent = RLENGTH
+         while (depth && indent < list_indents[depth]) {
+           delete list_indents[depth]
+           depth--
+         }
+         if ((!indent || depth) && match(substr($0, indent + 1), "^" list_prefix)) {
+           list_indents[++depth] = indent + RLENGTH
+         }
        }
-       !in_comment && match($0, (list_indent ? "^ *(" list_prefix ")?" : "^ ? ? ?") fence_run) {
+       !in_comment && match($0, (depth ? "^ *(" list_prefix ")?" : "^ ? ? ?") fence_run) {
          delimiter = substr($0, indent + 1, RLENGTH - indent)
          suffix = substr($0, RLENGTH + 1)
          if (!fence) {
-           fence_indent = nested_indent ? nested_indent : list_indent
-           if (match(delimiter, "^" list_prefix)) {
-             fence_indent = indent + RLENGTH
-             delimiter = substr(delimiter, RLENGTH + 1)
-           }
+           fence_indent = depth ? list_indents[depth] : 0
+           sub("^" list_prefix, "", delimiter)
            fence = delimiter
          } else if (index(delimiter, fence) == 1 && suffix ~ /^[[:blank:]]*$/) {
            fence = ""

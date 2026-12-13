@@ -2771,6 +2771,21 @@ test_kb_candidate_reference_integrity() {
     "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  - Nested example\n    ~~~html\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
+  local depth_case deepest restored level fence_indent
+  local nested_lines=() restored_examples=()
+  for depth_case in 2:1 4:2 6:4; do
+    deepest=${depth_case%:*}
+    restored=${depth_case#*:}
+    fence_indent=$((2 * (restored + 1)))
+    nested_lines=()
+    for ((level = 1; level <= deepest; level++)); do
+      nested_lines+=("$(printf '%*s- Example level %s' "$((2 * level))" '' "$level")")
+    done
+    nested_lines+=('' "$(printf '%*s~~~html' "$fence_indent" '')"
+      "$(printf '%*s<!--t:example-->' "$fence_indent" '')")
+    invalid_entries+=("$(printf '%s\n' "$lesson" "${nested_lines[@]}" '  <!--t:external-tier-->')")
+    restored_examples+=("${nested_lines[@]}" "$(printf '%*s~~~' "$fence_indent" '')")
+  done
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
     if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
@@ -2798,6 +2813,7 @@ test_kb_candidate_reference_integrity() {
     "$lesson" '  - ~~~html' '    <!--t:example-->' '    ~~~' \
     '  - Nested example' '    ~~~html' '    <!--t:example-->' '    ~~~' \
     "${fenced_example[@]}" \
+    "${restored_examples[@]}" \
     '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
   pass "filing and cleanup enforce proposal receipts and learnings markers"
