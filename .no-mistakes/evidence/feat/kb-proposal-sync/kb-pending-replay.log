@@ -1,0 +1,44 @@
+
+$ fm-kb-candidates.sh filed task-x1 1 data/learnings.md
+note: the backlog is not updated automatically here (this home keeps no markdown backlog at {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-pending/data/backlog.md); add this line to the task note: Knowledge-base candidate 1: filed as data/learnings.md
+recorded: Knowledge-base candidate 1: filed as data/learnings.md
+kb_candidate_1=8cd04d140cc6594a40bad0b308bfabe2836c6d7e781e707bbd365120b31b4ebc filed data/learnings.md
+
+Curated learnings.md (six-space code example followed by two-space pending marker)
+- Visible local lesson <!-- kb-candidate: 8cd04d140cc6594a40bad0b308bfabe2836c6d7e781e707bbd365120b31b4ebc -->
+
+      <!--
+
+  <!--t:external-tier-->
+
+$ fm-kb-candidates.sh filed task-x1 1 data/learnings.md
+note: the backlog is not updated automatically here (this home keeps no markdown backlog at {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-pending/data/backlog.md); add this line to the task note: Knowledge-base candidate 1: filed as data/learnings.md
+recorded: Knowledge-base candidate 1: filed as data/learnings.md
+exit=0
+
+$ fm-teardown.sh task-x1
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-pending/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-pending/data/backlog.md). Update {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-pending/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+Task retained: no
+
+Separate authorized-discard fixture
+$ fm-teardown.sh task-x1 --force
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 1s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-force/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-force/data/backlog.md). Update {run-worktree}/.kb-replay-y5se48ab/fm-teardown-tests.o7B9zo/kb-manual-force/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+exit=0
+Task retained: no

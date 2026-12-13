@@ -1,0 +1,7 @@
+ok - empty or absent candidate sections list nothing and pass verification
+ok - indented list entries count separately while continuation lines stay within an entry
+ok - outcomes bind to full normalized candidate text and require renewal after replacement
+ok - cleanup refuses while a report's knowledge-base candidates have no recorded outcome
+ok - filing and cleanup enforce proposal receipts and learnings markers
+ok - legacy receiptless filings still require a successful lookup
+ok - candidates filed as proposals or declined with a reason allow cleanup and land on the task note

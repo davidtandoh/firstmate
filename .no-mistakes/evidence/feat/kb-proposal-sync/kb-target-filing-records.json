@@ -1,0 +1,8 @@
+{
+  "source": "task-x1.meta in the isolated kb-integrity case of tests/fm-teardown.test.sh --kb-candidates",
+  "contract": "New proposal filings store the exact verifier receipt, local learnings filings store only the candidate hash and reference",
+  "observed_records": [
+    "kb_candidate_1=0617598e3a66ad98ff9419fb072b315fd8c4805ee805c1eb80f7d173c5af2854 filed kb-proposal-42 c1a873b73c3914089839f24dbd3dc5e52e7f3a5ed88d7ec5e86d3e6b3deb2242",
+    "kb_candidate_1=0617598e3a66ad98ff9419fb072b315fd8c4805ee805c1eb80f7d173c5af2854 filed data/learnings.md"
+  ]
+}

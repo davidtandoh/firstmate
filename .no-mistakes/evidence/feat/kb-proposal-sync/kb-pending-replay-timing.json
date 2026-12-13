@@ -1,0 +1,7 @@
+{
+  "command": "bash -s with isolated scout fixtures",
+  "exit": 1,
+  "duration_ms": 11994,
+  "gate_skip": false,
+  "gate_skip_reason": []
+}

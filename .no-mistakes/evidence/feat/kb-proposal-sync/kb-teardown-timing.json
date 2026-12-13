@@ -1,0 +1,11 @@
+{
+  "command": [
+    "bash",
+    "tests/fm-teardown.test.sh",
+    "--kb-candidates"
+  ],
+  "exit": 124,
+  "duration_ms": 90122,
+  "gate_skip": false,
+  "gate_skip_reason": []
+}

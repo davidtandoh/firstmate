@@ -1,0 +1,15 @@
+$ bash tests/.kb-pending-probe.KXqm97
+note: the backlog is not updated automatically here (this home keeps no markdown backlog at /private/var/folders/kl/p3btvrf95298vt81dt2wcnsw0000gn/T/fm-teardown-tests.2rF95L/kb-pending/data/backlog.md); add this line to the task note: Knowledge-base candidate 1: filed as data/learnings.md
+recorded: Knowledge-base candidate 1: filed as data/learnings.md
+note: the backlog is not updated automatically here (this home keeps no markdown backlog at /private/var/folders/kl/p3btvrf95298vt81dt2wcnsw0000gn/T/fm-teardown-tests.2rF95L/kb-pending/data/backlog.md); add this line to the task note: Knowledge-base candidate 1: filed as data/learnings.md
+recorded: Knowledge-base candidate 1: filed as data/learnings.md
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 0s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision according to the session-start block for this harness; do not use shell &.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree /private/var/folders/kl/p3btvrf95298vt81dt2wcnsw0000gn/T/fm-teardown-tests.2rF95L/kb-pending/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/kl/p3btvrf95298vt81dt2wcnsw0000gn/T/fm-teardown-tests.2rF95L/kb-pending/data/backlog.md). Update /private/var/folders/kl/p3btvrf95298vt81dt2wcnsw0000gn/T/fm-teardown-tests.2rF95L/kb-pending/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+filing_exit=0 cleanup_exit=0 task_retained=no
