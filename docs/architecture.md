@@ -636,3 +636,28 @@ Use `/stow` before an intentional reset when the conversation may hold durable k
 
 The current watcher reliability work combines always-on bash triage with a durable queue for actionable wakes, generation-bound post-handling acknowledgement, deterministic re-arm recovery after watcher downtime, a race-proof singleton lock, duplicate self-eviction, drain-time liveness assertion, and a self-verifying tracked-child arm wrapper.
 The away posture is the record `bin/fm-afk-contract.sh` owns; see [supervision-host.md](supervision-host.md) for the non-Pi away session and the `/afk` skill for the remaining daemon-backed harnesses.
+
+## Decision record for knowledge-base filing
+
+Firstmate owns the worker report and its disposition. The capture skill
+owns proposal identity, synchronization and approval. A single word in
+task metadata can outlive the file it names. A syntactic check alone
+therefore cannot establish that filing succeeded.
+
+### Filing specification
+
+Before recording a proposal and again before normal cleanup, ask the
+installed capture verifier to resolve the identifier against the
+configured knowledge base. Require its content digest and retain it
+alongside the existing candidate hash for new filings. For older
+identifier-only records require a successful lookup. Missing, changed
+or unverifiable proposals block cleanup. Never apply a proposal here.
+
+A home without capture may reference a local learnings entry with the
+matching candidate hash. A broken installation must not silently take
+that route. A reasoned decline remains valid. A report with no candidates
+requires no lookup. Preserve the explicit discard path.
+
+Use isolated teardown tests to exercise loss, replacement, absence of
+capture and changed candidate text. Revisit if a coordinator other than
+Firstmate takes ownership of filing.
