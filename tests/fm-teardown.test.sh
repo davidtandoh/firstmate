@@ -2771,6 +2771,9 @@ test_kb_candidate_reference_integrity() {
     "- Verifiable lesson <!--t:external-tier--> $marker"
     '- Use \` in snippets <!--t:external-tier--> and write \` in docs '"$marker"
     "$lesson"$'\n  <!--t:external-tier-->'
+    "$lesson"$'\n      <!--t:external-tier-->'
+    "$lesson"$'\n\n      <!--\n\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n\t\t<!--\n  <!--t:external-tier-->'
     "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n  - Nested example\n    ~~~html\n    example\n  <!--t:external-tier-->'
     "$lesson"$'\n\n      ~~~html\n\n  <!--t:external-tier-->'
@@ -2798,7 +2801,8 @@ test_kb_candidate_reference_integrity() {
       fail "kb-integrity: filed an invalid learnings entry: $entry"
     fi
   done
-  printf '%s\n' '- Example' '  ~~~html' '  <!--' "$lesson" "${fenced_example[@]}" \
+  printf '%s\n' '- Example' '  ~~~html' '  <!--' "$lesson" '' '      Literal example' \
+    '      <!--t:example-->' '      <!--' "${fenced_example[@]}" \
     "${relative_fences[@]}" > "$case_dir/data/learnings.md"
   run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null || fail "valid fallback"
   run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "verify fallback"

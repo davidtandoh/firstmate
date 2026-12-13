@@ -189,6 +189,13 @@ verify_filing() {  # <reference> <candidate-sha256>
          fence_run = "(```+|~~~+)"
          list_prefix = "([-*+]|[0-9]+[.)])[[:blank:]]+"
        }
+       function advance_indent(prefix, column,    i) {
+         if (!index(prefix, "\t")) return column + length(prefix)
+         for (i = 1; i <= length(prefix); i++) {
+           column += substr(prefix, i, 1) == "\t" ? 4 - column % 4 : 1
+         }
+         return column
+       }
        function mask_code(text,    result, token, end, tail, offset) {
          while (match(text, /\\\\|\\`|<!--|`+/)) {
            result = result substr(text, 1, RSTART - 1)
@@ -222,9 +229,9 @@ verify_filing() {  # <reference> <candidate-sha256>
          return result text
        }
        {
-         match($0, /^ */)
-         indent = RLENGTH
-         content = substr($0, indent + 1)
+         match($0, /^[[:blank:]]*/)
+         indent = advance_indent(substr($0, 1, RLENGTH), 0)
+         content = substr($0, RLENGTH + 1)
          if (fence_indent && indent < fence_indent && /[^[:space:]]/) {
            fence = ""
            fence_indent = 0
@@ -237,9 +244,17 @@ verify_filing() {  # <reference> <candidate-sha256>
            delete list_indents[depth]
            depth--
          }
-         if ((!indent || depth) && indent - (depth ? list_indents[depth] : 0) <= 3 &&
+         list_indent = depth ? list_indents[depth] : 0
+         # Indented code cannot interrupt a paragraph. Its contents are literal.
+         if (indent >= list_indent + 4 && (NR == 1 || blank || (code_indent && indent >= code_indent))) {
+           code_indent = list_indent + 4
+           blank = 0
+           next
+         }
+         code_indent = 0
+         if ((!indent || depth) && indent - list_indent <= 3 &&
              match(content, "^" list_prefix)) {
-           indent += RLENGTH
+           indent = advance_indent(substr(content, 1, RLENGTH), indent)
            list_indents[++depth] = indent
            content = substr(content, RLENGTH + 1)
          }
