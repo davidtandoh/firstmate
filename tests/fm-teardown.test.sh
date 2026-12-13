@@ -2756,13 +2756,17 @@ test_kb_candidate_reference_integrity() {
     $'<!-- withdrawn\n'"$lesson"$'\n-->'
     $'```markdown\n'"$lesson"$'\n```'
     $'  ~~~~markdown\n~~~\n'"$lesson"$'\n  ~~~~'
+    "- ~~~text $marker"$'\n  example\n  ~~~'
+    '- ```text '"$marker"$'\n  example\n  ```'
+    "- ~~~ $marker"
     "kb-candidate: $hash"$'\n- Neighboring lesson'
     "$marker"$'\n- Neighboring lesson'
     "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'
     "- Verifiable lesson <!-- kb-candidate: $(printf '%064d' 0) -->"
     "$lesson <!--t:external-tier-->"
     "- Verifiable lesson <!--t:external-tier--> $marker"
-    "$lesson"$'\n  <!--t:external-tier-->')
+    "$lesson"$'\n  <!--t:external-tier-->'
+    "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
   for entry in "${invalid_entries[@]}"; do
     printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
     if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
@@ -2785,6 +2789,7 @@ test_kb_candidate_reference_integrity() {
     [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after invalid learnings entry"
   done
   printf '%s\n' '<!-- withdrawn' '- Old lesson' '-->' '' '```markdown' '- Example lesson' '```' '' \
+    '- ~~~text' '  Unrelated example' '  ~~~' '' \
     "$lesson" '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
   run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
   pass "filing and cleanup enforce proposal receipts and learnings markers"

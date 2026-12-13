@@ -184,34 +184,41 @@ verify_filing() {  # <reference> <candidate-sha256>
   done
   if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
      [ ! -L "$DATA/learnings.md" ] && awk -v marker="<!-- kb-candidate: $hash -->" '
-       BEGIN { comment = "<!--([^-]|-[^-]|--+[^>-])*--+>" }
-       !in_comment && match($0, /^ ? ? ?(```+|~~~+)/) {
+       BEGIN {
+         comment = "<!--([^-]|-[^-]|--+[^>-])*--+>"
+         fence_run = "(```+|~~~+)"
+         list_prefix = "([-*+]|[0-9]+[.)])[[:blank:]]+"
+       }
+       entry && !in_comment && !fence && ($0 ~ ("^" list_prefix) || /^#+[[:blank:]]/ ||
+                                        (blank && /^[^[:space:]]/)) { exit }
+       !in_comment && match($0, "^ ? ? ?(" list_prefix ")?" fence_run) {
          delimiter = substr($0, 1, RLENGTH)
          sub(/^ */, "", delimiter)
-         if (!fence) fence = delimiter
-         else if (index(delimiter, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[[:blank:]]*$/) fence = ""
+         if (!fence) {
+           sub("^" list_prefix, "", delimiter)
+           fence = delimiter
+         } else if (index(delimiter, fence) == 1 && substr($0, RLENGTH + 1) ~ /^[[:blank:]]*$/) {
+           fence = ""
+         }
          next
        }
        fence { next }
-       in_comment || /<!--/ {
+       {
          hidden = in_comment
-         rest = $0
+         line = $0
          if (hidden) {
-           if (!match(rest, /-->/)) next
-           rest = substr(rest, RSTART + RLENGTH)
+           if (!match(line, /-->/)) next
+           line = substr(line, RSTART + RLENGTH)
          }
+         rest = line
          gsub(comment, "", rest)
          in_comment = index(rest, "<!--")
-         if (hidden) next
        }
-       entry && (/^([-*+]|[0-9]+[.)]|#+)[[:blank:]]/ ||
-                 (blank && /^[^[:space:]]/)) { exit }
-       index($0, "<!--t:") { entry = 0; next }
+       index(line, "<!--t:") { entry = 0; next }
+       hidden { next }
        /^-[[:blank:]]+/ && $0 ~ ("[[:blank:]]" marker "([[:blank:]]*" comment ")*[[:blank:]]*$") {
-         lesson = $0
-         sub(/^-[[:blank:]]+/, "", lesson)
-         gsub(comment, "", lesson)
-         entry = lesson ~ /[^[:space:]]/
+         sub(/^-[[:blank:]]+/, "", rest)
+         entry = rest ~ /[^[:space:]]/ && rest !~ ("^[[:blank:]]*" fence_run)
        }
        {
          blank = /^[[:space:]]*$/
