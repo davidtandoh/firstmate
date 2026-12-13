@@ -2684,7 +2684,7 @@ proposal = Path.home() / sys.argv[2]
 if not proposal.is_file():
     sys.exit("missing")
 exchange = os.environ.get("AGENT_KB_EXCHANGE")
-context = os.path.realpath(exchange) if exchange else "local"
+context = os.path.relpath(os.path.realpath(exchange), Path.home().parent.resolve()) if exchange else "local"
 print(hashlib.sha256(context.encode() + b"\0" + proposal.read_bytes()).hexdigest())
 if os.environ.get("KB_FIXTURE_SYNC_FAIL"):
     sys.exit("exchange sync failed")
@@ -2695,7 +2695,7 @@ PYTHON
 }
 
 test_kb_candidate_reference_integrity() {
-  local case_dir ref id=kb-proposal-42 hash marker lesson entry
+  local case_dir ref id=kb-proposal-42 hash marker lesson entry refusal
   case_dir=$(kb_scout_case kb-integrity)
   local HOME="$case_dir/home"
   export HOME
@@ -2703,6 +2703,7 @@ test_kb_candidate_reference_integrity() {
   export AGENT_KB_EXCHANGE
   seed_backlog_in_flight "$case_dir" scout
   write_kb_report "$case_dir" '- Verifiable lesson'
+  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Verifiable lesson\n").hexdigest())')
   kb_fixture_capture
   cp "$case_dir/state/task-x1.meta" "$case_dir/before"
   cp "$case_dir/data/backlog.md" "$case_dir/backlog-before"
@@ -2717,17 +2718,25 @@ test_kb_candidate_reference_integrity() {
   cmp "$case_dir/before" "$case_dir/state/task-x1.meta" || fail "kb-integrity: mutated metadata"
   cmp "$case_dir/backlog-before" "$case_dir/data/backlog.md" || fail "kb-integrity: mutated backlog"
   run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null || fail "kb-integrity: valid filing"
+  grep -Fxq "kb_candidate_1=$hash filed $id c1a873b73c3914089839f24dbd3dc5e52e7f3a5ed88d7ec5e86d3e6b3deb2242" \
+    "$case_dir/state/task-x1.meta" || fail "kb-integrity: filing did not preserve the exact PAK receipt"
   AGENT_KB_EXCHANGE="$case_dir/./exchange" run_kb_candidates "$case_dir" verify task-x1 >/dev/null \
     || fail "kb-integrity: equivalent exchange refused"
   for ref in '' "$case_dir/other-exchange"; do
-    if AGENT_KB_EXCHANGE="$ref" run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    if AGENT_KB_EXCHANGE="$ref" run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
       fail "kb-integrity: cleanup accepted a different exchange setting"
     fi
+    refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+    [ "$refusal" = 'REFUSED: KB proposal for candidate 1 changed since filing' ] \
+      || fail "kb-integrity: first refusal line did not explain the receipt mismatch: $refusal"
     [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after exchange mismatch"
   done
-  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
     fail "kb-integrity: cleanup accepted a digest from a failed sync"
   fi
+  refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+  [ "$refusal" = 'REFUSED: cannot verify KB filing for candidate 1' ] \
+    || fail "kb-integrity: first refusal line did not explain the failed lookup: $refusal"
   [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after sync failure"
   printf '%064d\n' 4 > "$HOME/$id"
   if run_kb_candidates "$case_dir" verify task-x1 >/dev/null 2>&1; then
@@ -2739,10 +2748,11 @@ test_kb_candidate_reference_integrity() {
   fi
   [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task"
   mv "$HOME/.agents" "$HOME/no-capture"
-  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Verifiable lesson\n").hexdigest())')
   marker="<!-- kb-candidate: $hash -->"
-  lesson="- Verifiable lesson $marker <!--a:2026-01-01-->"
+  lesson="- Verifiable lesson $marker <!-- see > runbook --> <!--a:2026-01-01-->"
   local invalid_entries=("- $marker <!--a:2026-01-01-->"
+    "- <!-- moved > see runbook --> $marker"
+    "- $marker <!-- moved > see runbook -->"
     "kb-candidate: $hash"$'\n- Neighboring lesson'
     "$marker"$'\n- Neighboring lesson'
     "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'

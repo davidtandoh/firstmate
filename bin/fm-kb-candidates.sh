@@ -182,13 +182,14 @@ verify_filing() {  # <reference> <candidate-sha256>
   done
   if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
      [ ! -L "$DATA/learnings.md" ] && awk -v marker="<!-- kb-candidate: $hash -->" '
+       BEGIN { comment = "<!--([^-]|-[^-]|--+[^>-])*--+>" }
        entry && (/^([-*+]|[0-9]+[.)]|#+)[[:blank:]]/ ||
                  (blank && /^[^[:space:]]/)) { exit }
        index($0, "<!--t:") { entry = 0; next }
-       /^-[[:blank:]]+/ && $0 ~ ("[[:blank:]]" marker "([[:blank:]]*<!--[^>]*-->)*[[:blank:]]*$") {
+       /^-[[:blank:]]+/ && $0 ~ ("[[:blank:]]" marker "([[:blank:]]*" comment ")*[[:blank:]]*$") {
          lesson = $0
          sub(/^-[[:blank:]]+/, "", lesson)
-         gsub(/<!--[^>]*-->/, "", lesson)
+         gsub(comment, "", lesson)
          entry = lesson ~ /[^[:space:]]/
        }
        {
@@ -232,7 +233,7 @@ command_verify() {
         filed=${outcome#filed }
         ref=${filed%% *}
         hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
-        receipt=$(verify_filing "$ref" "$hash") || fail "cannot verify KB filing for candidate $n"
+        receipt=$(verify_filing "$ref" "$hash" 2>/dev/null) || fail "cannot verify KB filing for candidate $n"
         # Older records carry only an ID. Resolve them too, without inventing a baseline.
         [ "$filed" = "$ref" ] || [ "$filed" = "$ref${receipt:+ $receipt}" ] ||
           fail "KB proposal for candidate $n changed since filing"
@@ -245,6 +246,7 @@ command_verify() {
   done
   if [ -n "$missing$changed" ]; then
     if [ -n "$missing" ]; then
+      printf "task %s's report lists knowledge-base candidates with no recorded outcome.\n" "$id" >&2
       printf 'unrecorded knowledge-base candidates for %s: %s of %s\n' "$id" "$missing" "$total" >&2
     fi
     if [ -n "$changed" ]; then
