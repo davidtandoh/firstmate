@@ -2,12 +2,12 @@
 # fm-kb-candidates.sh - record what happened to each knowledge-base candidate a
 # worker's report lists, and verify that every one is accounted for.
 #
-# The capture policy is owned by .agents/skills/ship-landing/SKILL.md: before
-# cleanup firstmate files each candidate in data/<id>/report.md's
-# `## Knowledge-base candidates` section as a proposal, or declines it with a
-# reason. This script supplies the durable record of that outcome and the
-# completion gate bin/fm-teardown.sh runs, so a skipped filing step refuses
-# cleanup instead of silently losing the candidates.
+# .agents/skills/ship-landing/SKILL.md owns the capture and recovery procedure.
+# The `## Knowledge-base candidates` section of data/<id>/report.md supplies
+# the candidate list. The recorder preserves each outcome, and normal ship and
+# scout teardown checks those outcomes before retiring the task. An unresolved
+# outcome keeps the task available for recovery.
+#
 #
 # Usage:
 #   fm-kb-candidates.sh list <task-id>
@@ -23,21 +23,34 @@
 # and a task with no report or no such section has nothing to account for.
 #
 # `filed` records the proposal id the home's capture flow returned, or the
-# one-word file a home without that flow routed the candidate to.
+# local learnings entry a home without that flow routed under AGENTS.md section 6.
 # `declined` records a one-line reason, including the destination when the
 # candidate was handed to another home.
 # A later record for the same candidate replaces the earlier one.
 # Each record is written to the task's metadata (state/<id>.meta, the gate's
-# source) as kb_candidate_<n>=<sha256> <outcome> <value>, where sha256 hashes
+# source) as kb_candidate_<n>=<sha256> <outcome> <value> [receipt]. The first hash covers
 # the full candidate text with its outer list marker removed and whitespace collapsed.
 # A changed candidate needs a fresh outcome.
 # When this home's backlog transitions apply, each outcome is appended as one
 # line to the backlog task note; a manually edited backlog prints that line
 # for the operator to add by hand.
 #
-# `verify` is read-only and is what bin/fm-teardown.sh calls without --force.
-# It exits 0 when every listed candidate has a matching record, or 1, naming
-# each unaccounted candidate and the commands that resolve it.
+# Before recording a proposal, run the installed kb-capture/scripts/kb_queue.py
+# verify command, which resolves AGENT_KB_PATH and the optional AGENT_KB_EXCHANGE.
+# The command must succeed and return a 64-character lowercase hexadecimal
+# receipt bound to the proposal and its exchange or local context. Store the
+# receipt exactly as returned. See ship-landing for exchange and watcher setup.
+# If kb-capture is absent and section 6 routes the candidate to data/learnings.md,
+# the path must point directly to a regular file. Add a visible, nonempty
+# top-level `-` lesson bullet with `<!-- kb-candidate: <sha256> -->` at the end
+# of the lesson line. Use the hash printed on refusal and keep the marker with
+# the lesson until cleanup.
+#
+# Normal teardown calls `verify` without changing the Firstmate filing record.
+# Each candidate needs a matching decline or a filing that verifies again.
+# A proposal must still resolve and return the stored receipt, if one exists.
+# An older ID-only record passes with a successful lookup. A learnings filing
+# must still pass the same local check. `verify` exits 1 if any check fails.
 # `list` prints each candidate's number, outcome, and first line; changed text
 # is labeled `changed (needing a fresh outcome)`, and absent outcomes `unrecorded`.
 #
@@ -160,8 +173,139 @@ candidate_hash() {
   printf '%s\n' "$CANDIDATE_TEXT" | sed -n "${1}p" | fm_pr_sha256 /dev/stdin
 }
 
+verify_filing() {  # <reference> <candidate-sha256>
+  local ref=$1 hash=$2 skill receipt
+  for skill in "$HOME/.agents/skills/kb-capture" "$HOME/.claude/skills/kb-capture"; do
+    if [ -e "$skill" ] || [ -L "$skill" ]; then
+      [ -f "$skill/scripts/kb_queue.py" ] || return 1
+      receipt=$(python3 -B "$skill/scripts/kb_queue.py" verify "$ref") || return 1
+      [[ "$receipt" =~ ^[0-9a-f]{64}$ ]] || return 1
+      printf '%s\n' "$receipt"
+      return 0
+    fi
+  done
+  if [ "$ref" = data/learnings.md ] && [ -f "$DATA/learnings.md" ] &&
+     [ ! -L "$DATA/learnings.md" ] && awk -v marker="<!-- kb-candidate: $hash -->" '
+       BEGIN {
+         comment = "<!--([^-]|-[^-]|--+[^>-])*--+>"
+         fence_run = "(```+|~~~+)"
+         list_prefix = "([-*+]|[0-9]+[.)])[[:blank:]]+"
+       }
+       function advance_indent(prefix, column,    i) {
+         if (!index(prefix, "\t")) return column + length(prefix)
+         for (i = 1; i <= length(prefix); i++) {
+           column += substr(prefix, i, 1) == "\t" ? 4 - column % 4 : 1
+         }
+         return column
+       }
+       function mask_code(text,    result, token, end, tail, offset) {
+         while (match(text, /\\\\|\\`|<!--|`+/)) {
+           result = result substr(text, 1, RSTART - 1)
+           token = substr(text, RSTART, RLENGTH)
+           text = substr(text, RSTART + RLENGTH)
+           if (substr(token, 1, 1) == "\\") {
+             result = result token
+             continue
+           }
+           if (token == "<!--") {
+             end = index(text, "-->")
+             if (!end) return result token text
+             result = result token substr(text, 1, end + 2)
+             text = substr(text, end + 3)
+             continue
+           }
+           tail = text
+           offset = 0
+           while (match(tail, /`+/)) {
+             offset += RSTART + RLENGTH - 1
+             if (RLENGTH == length(token)) break
+             tail = substr(tail, RSTART + RLENGTH)
+           }
+           if (RLENGTH == length(token)) {
+             result = result "x"
+             text = substr(text, offset + 1)
+           } else {
+             result = result token
+           }
+         }
+         return result text
+       }
+       {
+         match($0, /^[[:blank:]]*/)
+         indent = advance_indent(substr($0, 1, RLENGTH), 0)
+         content = substr($0, RLENGTH + 1)
+         if (fence_indent && indent < fence_indent && /[^[:space:]]/) {
+           fence = ""
+           fence_indent = 0
+         }
+       }
+       entry && !in_comment && !fence && ($0 ~ ("^" list_prefix) || /^#+[[:blank:]]/ ||
+                                        (blank && /^[^[:space:]]/)) { exit }
+       !in_comment && !fence && /[^[:space:]]/ {
+         while (depth && indent < list_indents[depth]) {
+           delete list_indents[depth]
+           depth--
+         }
+         list_indent = depth ? list_indents[depth] : 0
+         # Indented code cannot interrupt a paragraph. Its contents are literal.
+         if (indent >= list_indent + 4 && (NR == 1 || blank || (code_indent && indent >= code_indent))) {
+           code_indent = list_indent + 4
+           blank = 0
+           next
+         }
+         code_indent = 0
+         if ((!indent || depth) && indent - list_indent <= 3 &&
+             match(content, "^" list_prefix)) {
+           indent = advance_indent(substr(content, 1, RLENGTH), indent)
+           list_indents[++depth] = indent
+           content = substr(content, RLENGTH + 1)
+         }
+       }
+       !in_comment && indent - (fence ? fence_indent : (depth ? list_indents[depth] : 0)) <= 3 &&
+         match(content, "^" fence_run) {
+         delimiter = substr(content, 1, RLENGTH)
+         suffix = substr(content, RLENGTH + 1)
+         if (!fence) {
+           fence_indent = depth ? list_indents[depth] : 0
+           fence = delimiter
+         } else if (index(delimiter, fence) == 1 && suffix ~ /^[[:blank:]]*$/) {
+           fence = ""
+           fence_indent = 0
+         }
+         next
+       }
+       fence { next }
+       {
+         hidden = in_comment
+         line = $0
+         if (hidden) {
+           if (!match(line, /-->/)) next
+           line = substr(line, RSTART + RLENGTH)
+         }
+         line = mask_code(line)
+         rest = line
+         gsub(comment, "", rest)
+         in_comment = index(rest, "<!--")
+       }
+       index(line, "<!--t:") { entry = 0; next }
+       hidden { next }
+       /^-[[:blank:]]+/ && line ~ ("[[:blank:]]" marker "([[:blank:]]*" comment ")*[[:blank:]]*$") {
+         sub(/^-[[:blank:]]+/, "", rest)
+         entry = rest ~ /[^[:space:]]/ && rest !~ ("^[[:blank:]]*" fence_run)
+       }
+       {
+         blank = /^[[:space:]]*$/
+       }
+       END { exit !entry }
+     ' "$DATA/learnings.md"; then
+    return 0
+  fi
+  printf 'If AGENTS.md section 6 routes this candidate to data/learnings.md, add a lesson bullet ending with <!-- kb-candidate: %s --> on the same line\n' "$hash" >&2
+  return 1
+}
+
 command_list() {
-  local id=$1 n=0 text outcome extracted
+  local id=$1 n=0 text outcome extracted ref
   require_task "$id"
   extracted=$(candidates "$REPORT")
   if [ -z "$extracted" ]; then
@@ -171,6 +315,7 @@ command_list() {
   while IFS= read -r text; do
     n=$((n + 1))
     outcome=$(outcome_of "$n") || fail "could not read outcome for candidate $n"
+    case "$outcome" in filed\ *) ref=${outcome#filed }; outcome="filed ${ref%% *}" ;; esac
     printf '%s\t%s\t%s\n' "$n" "$outcome" "$text"
   done <<EOF
 $extracted
@@ -178,14 +323,28 @@ EOF
 }
 
 command_verify() {
-  local id=$1 total n outcome missing='' changed=''
+  local id=$1 total n outcome missing='' changed='' filed ref receipt hash
   require_task "$id"
   total=$(candidate_count)
   n=1
   while [ "$n" -le "$total" ]; do
     outcome=$(outcome_of "$n") || fail "could not read outcome for candidate $n"
     case "$outcome" in
-      filed\ ?*|declined\ ?*) ;;
+      filed\ ?*)
+        filed=${outcome#filed }
+        ref=${filed%% *}
+        hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
+        if ! receipt=$(verify_filing "$ref" "$hash" 2>/dev/null); then
+          if [ "$ref" = data/learnings.md ]; then
+            fail "check the local learnings lesson and marker for candidate $n"
+          fi
+          fail "cannot verify KB filing for candidate $n"
+        fi
+        # Older records carry only an ID. Resolve them too, without inventing a baseline.
+        [ "$filed" = "$ref" ] || [ "$filed" = "$ref${receipt:+ $receipt}" ] ||
+          fail "KB proposal for candidate $n changed since filing"
+        ;;
+      declined\ ?*) ;;
       'changed (needing a fresh outcome)') changed="${changed}${changed:+ }$n" ;;
       *) missing="${missing}${missing:+ }$n" ;;
     esac
@@ -193,6 +352,7 @@ command_verify() {
   done
   if [ -n "$missing$changed" ]; then
     if [ -n "$missing" ]; then
+      printf "task %s's report lists knowledge-base candidates with no recorded outcome.\n" "$id" >&2
       printf 'unrecorded knowledge-base candidates for %s: %s of %s\n' "$id" "$missing" "$total" >&2
     fi
     if [ -n "$changed" ]; then
@@ -206,7 +366,7 @@ command_verify() {
 }
 
 command_record() {  # <outcome> <task-id> <n> <value>
-  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash
+  local outcome=$1 id=$2 n=$3 value=$4 total kind line record lock rc hash receipt
   require_task "$id"
   case "$n" in ''|0*|*[!0-9]*) fail "candidate number must be a positive integer: $n" ;; esac
   case "$value" in
@@ -226,6 +386,11 @@ command_record() {  # <outcome> <task-id> <n> <value>
   esac
   hash=$(candidate_hash "$n") || fail "could not hash candidate $n"
   record="$hash $outcome $value"
+
+  if [ "$outcome" = filed ]; then
+    receipt=$(verify_filing "$value" "$hash") || fail "cannot verify KB filing for candidate $n"
+    record="$record${receipt:+ $receipt}"
+  fi
 
   kind=$(meta_value kind)
   [ -n "$kind" ] || kind=ship

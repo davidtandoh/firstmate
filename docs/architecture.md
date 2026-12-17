@@ -597,7 +597,7 @@ For manual project initialization, [`bin/fm-ensure-agents-md.sh`](../bin/fm-ensu
 
 `/stow` sweeps the current session for durable knowledge that only exists in conversation and routes each finding to the most specific disk home.
 The destination for each kind of knowledge, including project-intrinsic knowledge, is owned by [`AGENTS.md` section 6](../AGENTS.md#6-project-and-knowledge-management).
-Worker-report capture follows [`ship-landing`](../.agents/skills/ship-landing/SKILL.md); `fm-teardown.sh` calls [`fm-kb-candidates.sh`](../bin/fm-kb-candidates.sh) to check recorded outcomes before retiring ship or scout tasks, and the recorder uses `fm-backlog-transition-lib.sh` to append task-note outcomes.
+Worker-report capture and normal cleanup use [knowledge-base filing verification](#knowledge-base-filing-verification).
 Memory writes use inspect-then-update rather than blind append; the internal [`stow` skill](../.agents/skills/stow/SKILL.md) owns tier markers, decay, cold archival, and offload.
 The same pass also persists open-work record state the session is holding - filing a thread that was never recorded and correcting one the session knows went stale - bounded to the open work that session is actually holding.
 It is deliberately not a reconciliation of durable records against repository or PR reality: its input is the volatile context, so it can only preserve what the session still knows, and no reconciliation that outlives a session exists today.
@@ -636,3 +636,14 @@ Use `/stow` before an intentional reset when the conversation may hold durable k
 
 The current watcher reliability work combines always-on bash triage with a durable queue for actionable wakes, generation-bound post-handling acknowledgement, deterministic re-arm recovery after watcher downtime, a race-proof singleton lock, duplicate self-eviction, drain-time liveness assertion, and a self-verifying tracked-child arm wrapper.
 The away posture is the record `bin/fm-afk-contract.sh` owns; see [supervision-host.md](supervision-host.md) for the non-Pi away session and the `/afk` skill for the remaining daemon-backed harnesses.
+
+## Knowledge-base filing verification
+
+Firstmate owns the worker report and the record of how each candidate was handled.
+The external Personal Agent Kit (PAK) capture skill owns proposal creation, identity, synchronization, verification, and approval.
+A recorded ID can outlive its proposal or resolve to a replacement, so Firstmate relies on the verifier's receipt to bind a new filing to the proposal it originally resolved.
+
+Normal ship and scout teardown delegates outcome checks to [`fm-kb-candidates.sh`](../bin/fm-kb-candidates.sh), whose header owns the filing record and verification rules.
+The recorder uses `fm-backlog-transition-lib.sh` to append task-note outcomes.
+See [`ship-landing`](../.agents/skills/ship-landing/SKILL.md) for capture, watcher setup, and recovery before cleanup.
+The [teardown regression suite](../tests/fm-teardown.test.sh) exercises this boundary with an isolated capture verifier double.

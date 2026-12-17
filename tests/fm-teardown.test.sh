@@ -2671,18 +2671,200 @@ test_kb_candidates_indented_items_counted_separately() {
   pass "indented list entries count separately while continuation lines stay within an entry"
 }
 
+kb_fixture_capture() {
+  mkdir -p "$HOME/.agents/skills/kb-capture/scripts"
+  cat > "$HOME/.agents/skills/kb-capture/scripts/kb_queue.py" <<'PYTHON'
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+assert len(sys.argv) == 3 and sys.argv[1] == "verify"
+proposal = Path.home() / sys.argv[2]
+if not proposal.is_file():
+    sys.exit("missing")
+exchange = os.environ.get("AGENT_KB_EXCHANGE")
+context = os.path.relpath(os.path.realpath(exchange), Path.home().parent.resolve()) if exchange else "local"
+print(hashlib.sha256(context.encode() + b"\0" + proposal.read_bytes()).hexdigest())
+if os.environ.get("KB_FIXTURE_SYNC_FAIL"):
+    sys.exit("exchange sync failed")
+PYTHON
+  printf '%064d\n' 1 > "$HOME/kbp-20260101-aaaaaaaa"
+  printf '%064d\n' 2 > "$HOME/kbp-20260101-bbbbbbbb"
+  printf '%064d\n' 3 > "$HOME/kb-proposal-42"
+}
+
+test_kb_candidate_reference_integrity() {
+  local case_dir ref id=kb-proposal-42 hash marker lesson entry refusal
+  case_dir=$(kb_scout_case kb-integrity)
+  local HOME="$case_dir/home"
+  export HOME
+  local AGENT_KB_EXCHANGE="$case_dir/exchange"
+  export AGENT_KB_EXCHANGE
+  seed_backlog_in_flight "$case_dir" scout
+  write_kb_report "$case_dir" '- Verifiable lesson'
+  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Verifiable lesson\n").hexdigest())')
+  kb_fixture_capture
+  cp "$case_dir/state/task-x1.meta" "$case_dir/before"
+  cp "$case_dir/data/backlog.md" "$case_dir/backlog-before"
+  for ref in arbitrary kbp-20260101-deadbeef data/learnings.md; do
+    if run_kb_candidates "$case_dir" filed task-x1 1 "$ref" >/dev/null 2>&1; then
+      fail "kb-integrity: accepted unresolved $ref"
+    fi
+  done
+  if KB_FIXTURE_SYNC_FAIL=1 run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null 2>&1; then
+    fail "kb-integrity: filed a digest from a failed sync"
+  fi
+  cmp "$case_dir/before" "$case_dir/state/task-x1.meta" || fail "kb-integrity: mutated metadata"
+  cmp "$case_dir/backlog-before" "$case_dir/data/backlog.md" || fail "kb-integrity: mutated backlog"
+  run_kb_candidates "$case_dir" filed task-x1 1 "$id" >/dev/null || fail "kb-integrity: valid filing"
+  grep -Fxq "kb_candidate_1=$hash filed $id c1a873b73c3914089839f24dbd3dc5e52e7f3a5ed88d7ec5e86d3e6b3deb2242" \
+    "$case_dir/state/task-x1.meta" || fail "kb-integrity: filing did not preserve the exact PAK receipt"
+  AGENT_KB_EXCHANGE="$case_dir/./exchange" run_kb_candidates "$case_dir" verify task-x1 >/dev/null \
+    || fail "kb-integrity: equivalent exchange refused"
+  for ref in '' "$case_dir/other-exchange"; do
+    if AGENT_KB_EXCHANGE="$ref" run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
+      fail "kb-integrity: cleanup accepted a different exchange setting"
+    fi
+    refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+    [ "$refusal" = 'REFUSED: KB proposal for candidate 1 changed since filing' ] \
+      || fail "kb-integrity: first refusal line did not explain the receipt mismatch: $refusal"
+    [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after exchange mismatch"
+  done
+  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
+    fail "kb-integrity: cleanup accepted a digest from a failed sync"
+  fi
+  refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+  [ "$refusal" = 'REFUSED: cannot verify KB filing for candidate 1' ] \
+    || fail "kb-integrity: first refusal line did not explain the failed lookup: $refusal"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after sync failure"
+  printf '%064d\n' 4 > "$HOME/$id"
+  if run_kb_candidates "$case_dir" verify task-x1 >/dev/null 2>&1; then
+    fail "kb-integrity: accepted replacement"
+  fi
+  mv "$HOME/$id" "$HOME/displaced"
+  if run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "kb-integrity: cleanup accepted missing proposal"
+  fi
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task"
+  mv "$HOME/.agents" "$HOME/no-capture"
+  marker="<!-- kb-candidate: $hash -->"
+  lesson=$'- Verifiable lesson mentions \\\\`<!--t:example-->` and `<!--` '"$marker <!-- see > runbook --> <!--a:2026-01-01-->"
+  local fenced_example=('  ~~~html' '  - ~~~' '  <!--t:example-->' '  ~~~')
+  local relative_fences=(
+    '     ~~~html' '      ~~~' '  <!--t:example-->' '     ~~~'
+    '     - ~~~html' '       <!--t:example-->' '       ~~~')
+  local invalid_entries=("- $marker <!--a:2026-01-01-->"
+    "- <!-- moved > see runbook --> $marker"
+    "- $marker <!-- moved > see runbook -->"
+    $'<!-- withdrawn\n'"$lesson"$'\n-->'
+    $'```markdown\n'"$lesson"$'\n```'
+    $'  ~~~~markdown\n~~~\n'"$lesson"$'\n  ~~~~'
+    "- ~~~text $marker"$'\n  example\n  ~~~'
+    '- ```text '"$marker"$'\n  example\n  ```'
+    "- ~~~ $marker"
+    "kb-candidate: $hash"$'\n- Neighboring lesson'
+    "$marker"$'\n- Neighboring lesson'
+    "kb-candidate: $hash"$'\n## Other learnings\nAnother lesson'
+    "- Verifiable lesson <!-- kb-candidate: $(printf '%064d' 0) -->"
+    "$lesson <!--t:external-tier-->"
+    "- Verifiable lesson <!--t:external-tier--> $marker"
+    $'- Use \\` in snippets <!--t:external-tier--> and write \\` in docs '"$marker"
+    "$lesson"$'\n  <!--t:external-tier-->'
+    "$lesson"$'\n      <!--t:external-tier-->'
+    "$lesson"$'\n\n      <!--\n\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n\t\t<!--\n  <!--t:external-tier-->'
+    "$lesson"$'\n  - ~~~text\n    example\n  <!--t:external-tier-->'
+    "$lesson"$'\n  - Nested example\n    ~~~html\n    example\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n      ~~~html\n\n  <!--t:external-tier-->'
+    "$lesson"$'\n\n      - ~~~html\n        example\n  <!--t:external-tier-->'
+    "$lesson"$'\n  ~~~html\n  example\n     ~~~\n  <!--t:external-tier-->'
+    "$lesson"$'\n  <!-- curation note\n  --> <!--t:external-tier-->')
+  local depth_case deepest restored level fence_indent
+  local nested_lines=() restored_examples=()
+  for depth_case in 2:1 4:2 6:4; do
+    deepest=${depth_case%:*}
+    restored=${depth_case#*:}
+    fence_indent=$((2 * (restored + 1)))
+    nested_lines=()
+    for ((level = 1; level <= deepest; level++)); do
+      nested_lines+=("$(printf '%*s- Example level %s' "$((2 * level))" '' "$level")")
+    done
+    nested_lines+=('' "$(printf '%*s~~~html' "$fence_indent" '')"
+      "$(printf '%*s<!--t:example-->' "$fence_indent" '')")
+    invalid_entries+=("$(printf '%s\n' "$lesson" "${nested_lines[@]}" '  <!--t:external-tier-->')")
+    restored_examples+=("${nested_lines[@]}" "$(printf '%*s~~~' "$fence_indent" '')")
+  done
+  for entry in "${invalid_entries[@]}"; do
+    printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
+    if run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null 2>&1; then
+      fail "kb-integrity: filed an invalid learnings entry: $entry"
+    fi
+  done
+  printf '%s\n' '- Example' '  ~~~html' '  <!--' "$lesson" '' '      Literal example' \
+    '      <!--t:example-->' '      <!--' "${fenced_example[@]}" \
+    "${relative_fences[@]}" > "$case_dir/data/learnings.md"
+  run_kb_candidates "$case_dir" filed task-x1 1 data/learnings.md >/dev/null || fail "valid fallback"
+  run_kb_candidates "$case_dir" verify task-x1 >/dev/null || fail "verify fallback"
+  grep -Fxq "kb_candidate_1=$hash filed data/learnings.md" "$case_dir/state/task-x1.meta" \
+    || fail "kb-integrity: learnings record must carry only the candidate hash and reference"
+  for entry in "${invalid_entries[@]}"; do
+    printf '%s\n' "$entry" > "$case_dir/data/learnings.md"
+    if run_teardown "$case_dir" > "$case_dir/cleanup-output" 2>&1; then
+      fail "kb-integrity: cleanup accepted an invalid learnings entry: $entry"
+    fi
+    refusal=$(grep -m1 -E 'REFUSED|^error|refus' "$case_dir/cleanup-output")
+    [ "$refusal" = 'REFUSED: check the local learnings lesson and marker for candidate 1' ] \
+      || fail "kb-integrity: first refusal line did not identify the local fallback problem: $refusal"
+    [ -f "$case_dir/state/task-x1.meta" ] || fail "kb-integrity: lost task after invalid learnings entry"
+  done
+  printf '%s\n' '<!-- withdrawn' '- Old lesson' '-->' '' '```markdown' '- Example lesson' '```' '' \
+    '- ~~~html' '  <!--' '  ~~~' '' \
+    '- ~~~text' '  Unclosed example' \
+    "$lesson" '  - ~~~html' '    <!--t:example-->' '    ~~~' \
+    '  - Nested example' '    ~~~html' '    <!--t:example-->' '    ~~~' \
+    "${fenced_example[@]}" \
+    "${relative_fences[@]}" \
+    "${restored_examples[@]}" \
+    '- Unrelated lesson <!--t:external-tier-->' > "$case_dir/data/learnings.md"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "kb-integrity: valid fallback cleanup"
+  pass "filing and cleanup enforce proposal receipts and learnings markers"
+}
+
+test_kb_candidate_legacy_record() {
+  local case_dir hash id=kb-proposal-42
+  case_dir=$(kb_scout_case kb-legacy)
+  local HOME="$case_dir/home"
+  export HOME
+  write_kb_report "$case_dir" '- Legacy lesson'
+  hash=$(python3 -c 'import hashlib; print(hashlib.sha256(b"Legacy lesson\n").hexdigest())')
+  printf 'kb_candidate_1=%s filed %s\n' "$hash" "$id" >> "$case_dir/state/task-x1.meta"
+  kb_fixture_capture
+  if KB_FIXTURE_SYNC_FAIL=1 run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+    fail "kb-legacy: cleanup accepted a failed lookup"
+  fi
+  assert_present "$case_dir/state/task-x1.meta" "kb-legacy: lost task after failed lookup"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "kb-legacy: cleanup refused a resolved receiptless record"
+  assert_absent "$case_dir/state/task-x1.meta" "kb-legacy: resolved record did not retire task"
+  pass "legacy receiptless filings still require a successful lookup"
+}
+
 test_kb_candidates_changed_text_needs_fresh_outcome() {
   local case_dir rc prefix output
   case_dir=$(kb_scout_case kb-changed)
+  local HOME="$case_dir/home"
+  export HOME
+  kb_fixture_capture
   write_kb_report "$case_dir" $'- Original lesson\n  Original continuation'
-  run_kb_candidates "$case_dir" filed task-x1 1 kb-proposal-42 > "$case_dir/record.out" \
+  run_kb_candidates "$case_dir" filed task-x1 1 kbp-20260101-aaaaaaaa > "$case_dir/record.out" \
     || fail "kb-changed: recording original candidate failed"
   write_kb_report "$case_dir" $' 1. Original   lesson\n    Original continuation'
   rc=0
   run_kb_candidates "$case_dir" verify task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "kb-changed: whitespace and list formatting must not change identity"
   output=$(run_kb_candidates "$case_dir" list task-x1) || fail "kb-changed: list failed"
-  [ "$output" = $'1\tfiled kb-proposal-42\tOriginal   lesson' ] \
+  [ "$output" = $'1\tfiled kbp-20260101-aaaaaaaa\tOriginal   lesson' ] \
     || fail "kb-changed: unchanged candidate lost its filed outcome: $output"
   for prefix in 'Replacement lesson' "$(printf '%0170d' 0)"; do
     write_kb_report "$case_dir" "- $prefix"
@@ -2699,7 +2881,7 @@ test_kb_candidates_changed_text_needs_fresh_outcome() {
       "$case_dir/stderr" "kb-changed: refusal did not explain stale outcome"
   done
   write_kb_report "$case_dir" $'- Original lesson\n  Revised continuation'
-  run_kb_candidates "$case_dir" filed task-x1 1 kb-proposal-43 > "$case_dir/record.out" \
+  run_kb_candidates "$case_dir" filed task-x1 1 kbp-20260101-bbbbbbbb > "$case_dir/record.out" \
     || fail "kb-changed: recording revised continuation failed"
   write_kb_report "$case_dir" $'- Original lesson\n  Another continuation'
   output=$(run_kb_candidates "$case_dir" list task-x1) || fail "kb-changed: list failed"
@@ -2748,13 +2930,17 @@ test_kb_candidates_unrecorded_refuses_cleanup() {
 test_kb_candidates_filed_and_declined_allow_cleanup() {
   local case_dir rc
   case_dir=$(kb_scout_case kb-filed-declined)
+  local HOME="$case_dir/home"
+  export HOME
+  kb_fixture_capture
   seed_backlog_in_flight "$case_dir" scout
   write_kb_report "$case_dir" $'- Lesson one\n- Lesson two'
-  run_kb_candidates "$case_dir" filed task-x1 1 kb-proposal-42 > "$case_dir/record.out" \
+  AGENT_KB_EXCHANGE="$case_dir/exchange" \
+    run_kb_candidates "$case_dir" filed task-x1 1 kbp-20260101-aaaaaaaa > "$case_dir/record.out" \
     || fail "kb-filed-declined: filing candidate 1 failed"
   run_kb_candidates "$case_dir" declined task-x1 2 "already covered by the project docs" >> "$case_dir/record.out" \
     || fail "kb-filed-declined: declining candidate 2 failed"
-  assert_grep "Knowledge-base candidate 1: filed as kb-proposal-42" "$case_dir/data/backlog.md" \
+  assert_grep "Knowledge-base candidate 1: filed as kbp-20260101-aaaaaaaa" "$case_dir/data/backlog.md" \
     "kb-filed-declined: the filed outcome did not reach the task note"
   assert_grep "Knowledge-base candidate 2: declined - already covered by the project docs" \
     "$case_dir/data/backlog.md" "kb-filed-declined: the declined outcome did not reach the task note"
@@ -2762,7 +2948,8 @@ test_kb_candidates_filed_and_declined_allow_cleanup() {
   run_kb_candidates "$case_dir" declined task-x1 3 "no such candidate" > /dev/null 2>&1 || rc=$?
   expect_code 1 "$rc" "kb-filed-declined: recording a candidate the report does not list should fail"
   rc=0
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  AGENT_KB_EXCHANGE="$case_dir/./exchange" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "kb-filed-declined: recorded candidates should allow cleanup"
   assert_absent "$case_dir/state/task-x1.meta" "kb-filed-declined: task record was not removed"
   pass "candidates filed as proposals or declined with a reason allow cleanup and land on the task note"
@@ -6944,6 +7131,8 @@ if [ "${1:-}" = --kb-candidates ]; then
   test_kb_candidates_indented_items_counted_separately
   test_kb_candidates_changed_text_needs_fresh_outcome
   test_kb_candidates_unrecorded_refuses_cleanup
+  test_kb_candidate_reference_integrity
+  test_kb_candidate_legacy_record
   test_kb_candidates_filed_and_declined_allow_cleanup
   test_kb_candidates_declined_with_destination_allows_cleanup
   test_kb_candidates_force_still_discards
@@ -7207,6 +7396,8 @@ test_kb_candidates_none_or_absent_section_passes
 test_kb_candidates_indented_items_counted_separately
 test_kb_candidates_changed_text_needs_fresh_outcome
 test_kb_candidates_unrecorded_refuses_cleanup
+test_kb_candidate_reference_integrity
+test_kb_candidate_legacy_record
 test_kb_candidates_filed_and_declined_allow_cleanup
 test_kb_candidates_declined_with_destination_allows_cleanup
 test_kb_candidates_force_still_discards

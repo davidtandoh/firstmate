@@ -3862,8 +3862,7 @@ fi
 if { [ "$KIND" = ship ] || [ "$KIND" = scout ]; } && [ "$FORCE" != "--force" ]; then
   if ! KB_CANDIDATE_REFUSAL=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-kb-candidates.sh" verify "$ID" 2>&1 >/dev/null); then
-    echo "REFUSED: task $ID's report lists knowledge-base candidates with no recorded outcome." >&2
-    printf '%s\n' "$KB_CANDIDATE_REFUSAL" >&2
+    printf 'REFUSED: %s\n' "${KB_CANDIDATE_REFUSAL#error: }" >&2
     exit 1
   fi
 fi
