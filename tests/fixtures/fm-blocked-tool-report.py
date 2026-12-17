@@ -99,6 +99,136 @@ class CollectorTest(unittest.TestCase):
     def records(self, name=DAY):
         return [json.loads(line) for line in (self.out / f"{name}.jsonl").read_text().splitlines()]
 
+    def test_approval_events_pair_across_files_and_keep_denial_counts(self):
+        directory = self.root / "logs/server"
+        session = SID
+        params = {"policy_name": "claude_native_permission", "tool_name": "Bash",
+                  "cwd": "/fixture/projects/sample-wt/one/sub", "permission_mode": "default",
+                  "content_preview": 'Bash({"command":"git status --short"})'}
+        def approval(offset, kind, identifier, **fields):
+            return {"ts": f"{DAY}T00:00:{offset:02}Z", "conversation_id": session,
+                    "event": {"type": f"response.elicitation_{kind}", "elicitation_id": identifier,
+                              **fields}}
+
+        events = [
+            approval(1, "request", "elicit_a", params=params),
+            approval(2, "request", "elicit_a", params=params),
+            approval(4, "request", "elicit_b", params=params),
+            approval(8, "request", "elicit_c", params={
+                "policy_name": "fixture_ask", "phase": "tool_call",
+                "content_preview": json.dumps({"name": "Bash", "arguments":
+                                               {"command": "curl --token syntheticApprovalSecret"}}),
+                "cwd": "/fixture/scratchpad"}),
+        ]
+        replies = [
+            approval(12, "resolved", "elicit_b", action="accept"),
+            approval(6, "resolved", "elicit_a", action="accept"),
+            approval(7, "resolved", "elicit_a"),
+            approval(9, "resolved", "elicit_c", reason="timeout"),
+        ]
+        with sqlite3.connect(self.db) as db:
+            db.execute("ALTER TABLE omnigent_conversation_metadata ADD COLUMN workspace")
+            db.execute("UPDATE omnigent_conversation_metadata SET workspace = '/fixture/projects/sample-wt/one'")
+        for name, rows in (("requests-sse.jsonl", events), ("replies-sse.jsonl", replies)):
+            (directory / name).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        run = self.run_report()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        approvals = sorted((r for r in self.records() if r.get("kind") == "approval_prompt"),
+                           key=lambda r: r["ts"])
+        self.assertEqual([(r["outcome"], r["wait_seconds"]) for r in approvals],
+                         [("approved", 5.0), ("approved", 8.0), ("timed out", 1.0)])
+        self.assertEqual((approvals[0]["cwd_class"], approvals[0]["session_title"], approvals[0]["agent"]),
+                         ("own worktree", "Build desk", "claude-native"))
+        self.assertEqual(approvals[2]["cwd_class"], "scratchpad")
+        self.assertEqual(approvals[2]["command_shape"], "curl --token [REDACTED]")
+        summary = (self.out / f"{DAY}.md").read_text()
+        self.assertIn("Total observations** 6", summary)
+        self.assertIn("Bash(git status --short)", summary)
+        self.assertIn("| 13.000 | 5.000 | 8.000 |", summary)
+        self.assertNotIn("syntheticApprovalSecret", summary + json.dumps(approvals))
+
+    def test_claude_transcripts_require_explicit_user_decisions(self):
+        directory = self.root / ".claude-fixture/projects/example/subagents"
+        directory.mkdir(parents=True)
+        native_sid = "12345678-0000-0000-0000-000000000001"
+        cwd = "/fixture/projects/sample-wt/one"
+        entries = [{"type": "custom-title", "sessionId": native_sid, "customTitle": "Native desk"}]
+        scenarios = [
+            ("git rev-parse HEAD", "user_temporary", "accept"),
+            ("git rev-parse HEAD", "user_reject", "reject"),
+            ("git push origin branch", "user_permanent", "accept"),
+            ("rm -rf important", "user_temporary", "accept"),
+            ("deploy preview", "user_temporary", "accept"),
+            ("aws s3 ls", "user_temporary", "accept"),
+            ("cat ~/.aws/credentials", "user_temporary", "accept"),
+            ("git status", "config", "accept"),
+            ("git status", "hook", "reject"),
+            ("git status ; echo API_TOKEN=fixtureTranscriptSecret", "user_abort", "reject"),
+        ]
+        for idx, (command, source, decision) in enumerate(scenarios):
+            call_id = f"toolu_{idx}"
+            entries.extend([
+                {"type": "assistant", "sessionId": native_sid, "cwd": cwd,
+                 "timestamp": f"{DAY}T00:00:01Z",
+                 "message": {"content": [{"type": "tool_use", "id": call_id,
+                                          "name": "Bash", "input": {"command": command}}]}},
+                {"type": "user", "sessionId": native_sid, "cwd": cwd,
+                 "timestamp": f"{DAY}T00:00:12Z",
+                 "permissionDecision": {"source": source, "decision": decision},
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": call_id}]}},
+            ])
+        for filename in ("agent-fixture.jsonl", "duplicate.jsonl"):
+            (directory / filename).write_text("".join(json.dumps(row) + "\n" for row in entries))
+        run = self.run_report()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = [r for r in self.records() if r.get("source") == "claude_transcript"]
+        self.assertCountEqual([r["outcome"] for r in rows], ["approved"] * 6 + ["denied", "unknown"])
+        self.assertTrue(all(r["session_title"] == "Native desk" and r["harness"] == "claude"
+                            and r["wait_seconds"] is None and r["timestamp_basis"] == "tool_call" for r in rows))
+        summary = (self.out / f"{DAY}.md").read_text()
+        self.assertIn("Claude transcripts=partial", summary)
+        self.assertIn("No class qualified.", summary)
+        self.assertNotIn("fixtureTranscriptSecret", summary + json.dumps(rows))
+
+    def test_partial_debug_capture_and_remote_owner_stream(self):
+        debug = self.root / "logs/server/fixture-sse.jsonl"
+        debug.write_text(json.dumps({"ts": DAY + "T00:00:03Z", "conversation_id": SID,
+                                     "event": "response.elicitation_request", "attrs": {}}) + "\n")
+        capture = self.root / "remote.jsonl"
+        child = "ef" * 16
+        request = {"type": "response.elicitation_request", "elicitation_id": "elicit_remote",
+                   "params": {"policy_name": "fixture_ask", "phase": "tool_call",
+                              "content_preview": '{"name":"Bash","arguments":{"command":"pwd"}}'}}
+        resolved = {"type": "response.elicitation_resolved", "elicitation_id": "elicit_remote",
+                    "reason": "unanswered"}
+        body = [
+            (DAY + "T00:00:01Z", SID,
+             {**request, "params": {**request["params"], "target_session_id": child}}),
+            (DAY + "T00:00:02Z", child, request),
+            ("2026-01-02T00:00:01Z", child, resolved),
+        ]
+        capture.write_text("".join(json.dumps({"ts": ts, "conversation_id": sid, "event": event}) + "\n"
+                                   for ts, sid, event in body))
+        self.ssh.write_text(
+            "#!/bin/sh\nfor arg do command=$arg; done\n"
+            "case \"$command\" in\n"
+            "  *approvals.jsonl*) printf '\\000file\\n'; "
+            "while IFS= read -r line; do printf 'fixture-approvals.jsonl\\000%s\\n' \"$line\"; done "
+            "< \"$HOME/remote.jsonl\";;\n"
+            "esac\n"
+        )
+        run = self.run_report(*self.remote, "--remote-approval-event-dir", "/remote/approvals")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        summary = (self.out / f"{DAY}.md").read_text()
+        self.assertIn("local approval events=partial", summary)
+        self.assertIn("remote approval events=complete", summary)
+        rows = [r for r in self.records() if r.get("kind") == "approval_prompt"]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["session_id"], row["host"], row["outcome"], row["wait_seconds"]),
+                         (child, "fixture-k8", "unknown", None))
+        self.assertIn("1 entries in local approval events lack usable approval data", run.stderr)
+
     def test_sources_history_join_and_redaction(self):
         before = self.db.read_bytes()
         run = self.run_report()

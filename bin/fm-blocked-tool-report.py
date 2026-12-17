@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
-"""Collect Omnigent policy observations into private JSONL and Markdown reports."""
+"""Collect blocked tool calls and approval prompts into private JSONL and Markdown reports.
+
+Approval captures use one JSON object per line in *-sse.jsonl or
+*-approvals.jsonl. Wrap each full Omnigent session SSE payload as
+{"ts": "<ISO 8601>", "conversation_id": "<session id>", "event": {...}}.
+Capture the complete payloads from GET /v1/sessions/{session_id}/stream.
+Use the owner stream and include events after the report window to resolve
+prompts from the window. The server debug SSE sink omits the correlation id
+and payload. Its SQLite history and plain logs cannot recover the decisions.
+"""
 
 import argparse
 import ast
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
+from itertools import chain
 import fcntl
 import hashlib
 import html
@@ -23,10 +33,12 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryFile
 from threading import Event, Timer
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = timezone.utc
 SOURCES = ("server_log", "history", "runner_log")
+LEGACY_COVERAGE = {"server", "history", "local runner", "remote runner"}
 EVENT_SOURCE_LABEL = {"history": "history", "server_log": "server", "runner_log": "local runner"}
 VERDICT = "policy_eval_verdict:"
 RELAY = "policy_eval_relay_failure:"
@@ -294,7 +306,7 @@ def event(ts, source, sid, policy, reason, tool, outcome, *, host=None, command=
     return {
         "ts": ts.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "host": redact(host),
-        "session_id": sid.replace("-", "").lower() if sid and SESSION.fullmatch(sid) else None,
+        "session_id": session_key(sid),
         "session_title": None,
         "agent": None,
         "source": source,
@@ -378,15 +390,20 @@ def local_lines(directory, prefix, needles, start, label, coverage, files_seen, 
         warnings.append(f"{unreadable} unreadable {description} log files")
 
 
-def remote_lines(args, start, coverage, files_seen, warnings):
+def remote_lines(args, start, coverage, files_seen, warnings, *, approval=False):
+    label = "remote approval events" if approval else "remote runner"
+    directory = args.remote_approval_event_dir if approval else args.remote_runner_dir
+    needles = (APPROVAL_REQUEST, APPROVAL_RESOLVED) if approval else (RELAY, PROXY)
     # GNU find reports errors from grep batches. Normalize grep's no-match
     # result so a successful empty scan still records complete coverage.
-    grep = shlex.join(["grep", "-HZ", "-e", RELAY, "-e", PROXY, "--"])
+    grep = shlex.join(["grep", "-HZ", *[part for needle in needles for part in ("-e", needle)], "--"])
     scan = r"""printf '\000file\n%.0s' "$@" || exit; """ + grep + ' "$@" || test "$?" -eq 1'
     cutoff = f"@{scan_since(start)}"
     probe = shlex.join(["find", "/dev/null", "-newermt", cutoff])
+    filenames = (["(", "-name", "*-sse.jsonl", "-o", "-name", "*-approvals.jsonl", ")"]
+                 if approval else ["-name", "runner-*.log"])
     command = f"{probe} >/dev/null 2>&1 || exit {REMOTE_FIND_UNSUPPORTED}; exec " + shlex.join([
-        "find", args.remote_runner_dir, "-type", "f", "-name", "runner-*.log",
+        "find", directory, "-type", "f", *filenames,
         "-newermt", cutoff, "-exec", "sh", "-c", scan, "sh", "{}", "+",
     ])
     options = [
@@ -395,8 +412,7 @@ def remote_lines(args, start, coverage, files_seen, warnings):
         "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ControlMaster=no",
         "-o", "ControlPath=none", "-o", "PermitLocalCommand=no",
     ]
-    label = "remote runner"
-    warning = "remote runner logs unavailable or incomplete"
+    warning = f"{label} logs unavailable or incomplete"
     coverage[label] = "unavailable"
     try:
         with subprocess.Popen(
@@ -424,13 +440,13 @@ def remote_lines(args, start, coverage, files_seen, warnings):
                     yield (filename, line) if separator else ("", "")
                 status = proc.wait()
                 if timed_out.is_set():
-                    warnings.append("remote runner logs timed out")
+                    warnings.append(f"{label} logs timed out")
                 elif status == REMOTE_FIND_UNSUPPORTED:
-                    warnings.append("remote find does not support -newermt @epoch; runner scan requires this feature")
+                    warnings.append(f"remote find does not support -newermt @epoch; {label} scan requires this feature")
                 elif status != 0:
                     warnings.append(warning)
                 else:
-                    coverage[label] = "complete"
+                    coverage[label] = "complete" if not approval or files_seen[label] else "unavailable"
                     return
                 if observed:
                     coverage[label] = "partial"
@@ -489,12 +505,15 @@ def history_events(db, start, end):
             break
 
 
+def markdown_cell(value):
+    cell = html.escape(value).replace("|", "&#124;")
+    return re.sub(r"([\\\x60*_[\]~])", r"\\\1", cell)
+
+
 def table(lines, heading, column, counter, limit=None):
     lines.extend(["", f"## {heading}", "", f"| {column} | Count |", "| --- | ---: |"])
     for value, count in sorted(counter.items(), key=lambda item: (-item[1], item[0]))[:limit]:
-        cell = html.escape(value).replace("|", "&#124;")
-        cell = re.sub(r"([\\\x60*_[\]~])", r"\\\1", cell)
-        lines.append(f"| {cell} | {count} |")
+        lines.append(f"| {markdown_cell(value)} | {count} |")
 
 
 def local_observations(args, start, end, coverage, files_seen, warnings):
@@ -503,6 +522,377 @@ def local_observations(args, start, end, coverage, files_seen, warnings):
     yield from log_events(server, args.local_zone, start, end, None, "server_log", "server", coverage, warnings)
     yield from log_events(runner, args.local_zone, start, end, socket.gethostname(),
                           "runner_log", "local runner", coverage, warnings)
+
+
+APPROVAL_REQUEST = "response.elicitation_request"
+APPROVAL_RESOLVED = "response.elicitation_resolved"
+CLAUDE_PERMISSION = "claude_native_permission"
+# Exact, fixed read-only commands only. Never render a wildcard permission from a shape.
+CANDIDATE_COMMANDS = frozenset({
+    "pwd", "git status", "git status --short", "git status --porcelain",
+    "git branch --show-current", "git rev-parse HEAD", "git rev-parse --show-toplevel",
+})
+CLAUDE_DECISIONS = {
+    ("user_permanent", "accept"): "approved", ("user_temporary", "accept"): "approved",
+    ("user_reject", "reject"): "denied", ("user_abort", "reject"): "unknown",
+}
+
+
+def session_key(sid):
+    if isinstance(sid, str) and SESSION.fullmatch(sid):
+        return sid.replace("-", "").lower()
+    return None
+
+
+def shape_command(redacted):
+    return ID_SHAPE.sub("<id>", PATH_SHAPE.sub("<path>", redacted)) if redacted else None
+
+
+def cwd_class(cwd, workspace, *, local):
+    if not isinstance(cwd, str) or not cwd.startswith("/"):
+        return "other"
+    cwd = Path(os.path.normpath(cwd))
+    if any(part == "scratchpad" or part.endswith("-scratchpad") for part in cwd.parts):
+        return "scratchpad"
+    own = Path(os.path.normpath(workspace)) if isinstance(workspace, str) and workspace.startswith("/") else None
+    for directory in (cwd, *cwd.parents):
+        if local and (directory / ".git").exists():
+            return ("own worktree" if own and own.is_relative_to(directory) and (directory / ".git").is_file()
+                    else "other checkout")
+    worktree_path = any(part in (".treehouse", ".worktrees", "worktrees") or part.endswith("-wt")
+                        for part in cwd.parts)
+    if worktree_path and own and cwd.is_relative_to(own):
+        return "own worktree"
+    if worktree_path:
+        return "other checkout"
+    return "other"
+
+
+def approval_record(ts, source, sid, policy, tool, command, outcome, *, host=None):
+    row = event(ts, source, sid, policy, None, tool, outcome, host=host, command=command)
+    row.pop("reason")
+    row["kind"] = "approval_prompt"
+    row["command_shape"] = shape_command(row.pop("command"))
+    row["candidate_rule"] = f"Bash({command})" if (
+        policy == CLAUDE_PERMISSION and tool == "Bash" and isinstance(command, str)
+        and command in CANDIDATE_COMMANDS
+    ) else None
+    return row
+
+
+def line_timestamp(value):
+    try:
+        return parse_bound(value) if isinstance(value, str) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def approval_event_lines(directory, start, label, coverage, files_seen, warnings):
+    try:
+        paths = sorted(directory.iterdir())
+    except OSError:
+        paths = []
+    bad = 0
+    for path in paths:
+        if not path.name.endswith(("-sse.jsonl", "-approvals.jsonl")):
+            continue
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime < scan_since(start):
+                continue
+            files_seen[label] += 1
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                yield from handle
+        except OSError:
+            bad += 1
+    if bad:
+        coverage[label] = "partial" if files_seen[label] else "unavailable"
+        warnings.append(f"{bad} unreadable {label} files")
+    elif files_seen[label]:
+        coverage[label] = "complete"
+
+
+def approval_events(lines, start, end, label, coverage, warnings):
+    unparsed = 0
+    has_full_events = False
+    for line in lines:
+        if APPROVAL_REQUEST not in line and APPROVAL_RESOLVED not in line:
+            continue
+        envelope = as_dict(line)
+        payload = as_dict(envelope.get("event"))
+        params = as_dict(payload.get("params"))
+        outer_sid = session_key(envelope.get("conversation_id"))
+        ts = line_timestamp(envelope.get("ts"))
+        if ts is not None and ts.timestamp() < scan_since(start):
+            continue
+        kind = payload.get("type")
+        if not payload and envelope.get("event") in (APPROVAL_REQUEST, APPROVAL_RESOLVED):
+            # The server debug sink intentionally strips ids, details and outcomes.
+            if ts is None or ts < end:
+                unparsed += 1
+            continue
+        if kind not in (APPROVAL_REQUEST, APPROVAL_RESOLVED):
+            # An unrelated SSE payload may quote an approval event name.
+            unparsed += not envelope
+            continue
+        identifier = payload.get("elicitation_id")
+        if not (ts and outer_sid and isinstance(identifier, str) and identifier):
+            unparsed += 1
+            continue
+        if kind == APPROVAL_REQUEST:
+            if ts >= end or params.get("target_session_id"):
+                continue  # The owner stream is authoritative, including for its verdict.
+            if not params:
+                unparsed += 1
+                continue
+        has_full_events = True
+        yield (outer_sid, identifier), ts, payload, label
+    if unparsed:
+        coverage[label] = "partial"
+        warnings.append(f"{unparsed} entries in {label} lack usable approval data")
+    elif coverage[label] == "complete" and not has_full_events:
+        coverage[label] = "partial"
+        warnings.append(f"{label} had no verifiable full approval entries")
+    elif coverage[label] == "unavailable":
+        warnings.append(f"{label} unavailable in retained session captures")
+
+
+def elicitation_arguments(params):
+    preview = params.get("content_preview")
+    tool = params.get("tool_name")
+    arguments = {}
+    if isinstance(preview, str):
+        if isinstance(tool, str) and preview.startswith(tool + "(") and preview.endswith(")"):
+            arguments = as_dict(preview[len(tool) + 1:-1])
+        else:
+            call = as_dict(preview)
+            tool = tool or call.get("name")
+            arguments = as_dict(call.get("arguments"))
+    return tool, arguments.get("command") or arguments.get("cmd")
+
+
+def resolution_outcome(payload):
+    action = payload.get("action")
+    if action == "accept":
+        return "approved"
+    if action == "decline":
+        return "denied"
+    if action == "cancel":
+        return "unknown"  # An explicit cancellation can still be timed.
+    if not action and payload.get("reason") in ("timeout", "timed_out"):
+        return "timed out"
+    # An unanswered clear can be a timeout or a severed long poll.
+    return None
+
+
+def elicitation_rows(observations, start, remote_host):
+    requests, resolutions = {}, {}
+    for key, ts, payload, label in observations:
+        if payload["type"] == APPROVAL_REQUEST:
+            if key not in requests or ts < requests[key][0]:
+                requests[key] = ts, payload["params"], label
+        else:
+            outcome = resolution_outcome(payload)
+            if outcome is None:
+                continue  # A stream clear is weaker evidence than a recorded decision.
+            outcomes = resolutions.setdefault(key, {})
+            if outcome not in outcomes or ts < outcomes[outcome]:
+                outcomes[outcome] = ts
+    for key, (ts, params, label) in sorted(requests.items(), key=lambda item: item[1][0]):
+        if ts < start:
+            continue  # Re-attached requests belong to the window of the first publish.
+        policy = params.get("policy_name")
+        tool, command = elicitation_arguments(params)
+        if not policy and not tool:
+            continue  # General-purpose form elicitations do not ask permission to act.
+        decisions = resolutions.get(key, {})
+        known = [(time, outcome) for outcome, time in decisions.items() if time >= ts]
+        resolved, outcome = min(known, default=(None, "unknown"))
+        row = approval_record(ts, "session_event", key[0], policy, tool, command, outcome)
+        row["wait_seconds"] = round((resolved - ts).total_seconds(), 3) if resolved else None
+        row["resolved_ts"] = resolved.isoformat(timespec="milliseconds").replace("+00:00", "Z") if resolved else None
+        row["permission_mode"] = redact(params.get("permission_mode"))
+        row["phase"] = redact(params.get("phase"))
+        fallback_host = remote_host if label == "remote approval events" else socket.gethostname()
+        yield label, row, params.get("cwd"), None, fallback_host
+
+
+def claude_transcript_rows(path, start, end):
+    calls, titles, workspaces = {}, {}, {}
+    reported = set()
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            record = as_dict(line)
+            sid = session_key(record.get("sessionId") or path.stem)
+            if not sid:
+                continue
+            cwd = record.get("cwd")
+            if isinstance(cwd, str):
+                workspaces.setdefault(sid, cwd)
+            if record.get("type") == "custom-title":
+                titles[sid] = record.get("customTitle")
+            ts = line_timestamp(record.get("timestamp"))
+            if ts is None or ts < start:
+                continue
+            message = as_dict(record.get("message"))
+            blocks = message.get("content")
+            if not isinstance(blocks, list):
+                continue
+            decision = as_dict(record.get("permissionDecision"))
+            outcome = CLAUDE_DECISIONS.get((str(decision.get("source")), str(decision.get("decision"))))
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                if (record.get("type") == "assistant" and block.get("type") == "tool_use" and ts < end
+                        and isinstance(block.get("id"), str)):
+                    key = sid, block["id"]
+                    arguments = as_dict(block.get("input"))
+                    # Retain only redacted command fields while waiting for the matching result.
+                    command = arguments.get("command") or arguments.get("cmd")
+                    row = approval_record(ts, "claude_transcript", sid, CLAUDE_PERMISSION,
+                                          block.get("name"), command, "unknown")
+                    calls[key] = ts, row, cwd, redact(record.get("permissionMode"))
+                if record.get("type") != "user" or block.get("type") != "tool_result":
+                    continue
+                key = sid, str(block.get("tool_use_id"))
+                call = calls.pop(key, None)
+                if not outcome or call is None or key in reported:
+                    continue
+                called, row, call_cwd, mode = call
+                if ts < called:
+                    continue
+                reported.add(key)
+                row.update(outcome=outcome, harness="claude", agent="Claude Code",
+                           session_title=redact(titles.get(sid)), timestamp_basis="tool_call",
+                           wait_seconds=None, resolved_ts=None, permission_mode=mode)
+                yield key, row, call_cwd or cwd, workspaces.get(sid)
+
+
+def claude_rows(args, start, end, coverage, files_seen, warnings):
+    label = "Claude transcripts"
+    explicit = set(args.claude_config_dir or ())
+    if configured := os.environ.get("CLAUDE_CONFIG_DIR"):
+        explicit.add(Path(configured))
+    roots = explicit if args.claude_config_dir else explicit.union(Path.home().glob(".claude*"))
+    errors = files = 0
+
+    def on_error(_error):
+        nonlocal errors
+        errors += 1
+
+    seen = set()
+    for root in sorted(roots):
+        projects = root / "projects"
+        if not projects.is_dir() and root not in explicit:
+            continue
+        for directory, _, names in os.walk(projects, onerror=on_error):
+            for name in sorted(names):
+                if not name.endswith(".jsonl"):
+                    continue
+                path = Path(directory) / name
+                try:
+                    info = path.stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_mtime < scan_since(start):
+                        continue
+                    files += 1
+                    for key, row, cwd, workspace in claude_transcript_rows(path, start, end):
+                        if key not in seen:
+                            seen.add(key)
+                            yield label, row, cwd, workspace, socket.gethostname()
+                except OSError:
+                    on_error(None)
+    files_seen[label] = files
+    coverage[label] = "partial" if files else "unavailable"
+    warnings.append("Claude transcripts record some user decisions but cannot establish full prompt coverage or wait time")
+    if errors:
+        warnings.append(f"{errors} Claude transcript file or directory read errors")
+
+
+def approval_metadata(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(omnigent_conversation_metadata)")}
+    workspace = "m.workspace" if "workspace" in columns else "NULL"
+    lookup = METADATA.replace("h.name\n", f"h.name, {workspace}\n")
+    external = lookup.replace("WHERE c.id = ? AND (? IS NULL OR c.workspace_id = ?)",
+                              "WHERE m.external_session_id IN (?, ?)")
+    @lru_cache(maxsize=2048)
+    def find(sid, source):
+        if source == "claude_transcript":
+            if "external_session_id" not in columns:
+                return (None,) * 4
+            matches = db.execute(external, (str(UUID(hex=sid)), sid)).fetchall()
+        else:
+            matches = db.execute(lookup, (bytes.fromhex(sid), None, None)).fetchall()
+        return matches[0] if len(matches) == 1 else (None,) * 4
+    return find
+
+
+def approval_summary(out, approvals):
+    by_class = defaultdict(list)
+    sessions = Counter()
+    for row in approvals:
+        by_class[(row["tool"] or "Unknown", row["command_shape"] or "Unknown")].append(row)
+        session = " · ".join(filter(None, (row["host"], row["session_title"], row["session_id"])))
+        sessions[session or "Unknown"] += 1
+    lines = ["", "## Approval prompts by class", "",
+             f"**Total prompts** {len(approvals)}",
+             "Wait seconds use timed request/decision pairs. Percentiles use nearest rank.",
+             "Prompt coverage depends on retained captures. Claude transcript times mark tool calls. A prompt can surface in both sources.", "",
+             "| Tool | Command shape | Prompts | Approved | Denied | Timed out | Unknown | Timed | Total (s) | p50 (s) | p90 (s) |",
+             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    candidates = []
+    for (tool, shape), rows in sorted(by_class.items(), key=lambda item: (-len(item[1]), item[0])):
+        outcomes = Counter(row["outcome"] for row in rows)
+        waits = sorted(row["wait_seconds"] for row in rows if row["wait_seconds"] is not None)
+        metrics = [f"{sum(waits):.3f}"] + [f"{waits[math.ceil(p * len(waits)) - 1]:.3f}" for p in (.5, .9)] if waits else ["—"] * 3
+        fields = [markdown_cell(tool), markdown_cell(shape), len(rows)]
+        fields.extend(outcomes[outcome] for outcome in ("approved", "denied", "timed out", "unknown"))
+        lines.append("| " + " | ".join(map(str, [*fields, len(waits), *metrics])) + " |")
+        rules = {row["candidate_rule"] for row in rows}
+        if outcomes["approved"] == len(rows) and len(rules) == 1 and None not in rules:
+            candidates.append((rules.pop(), len(rows)))
+    table(lines, "Approval prompts by session", "Host · session", sessions)
+    lines.extend(["", "## Candidate allowlist rules", "",
+                  "Review exact Claude Code rules for always-approved observed classes."])
+    lines.extend(f"- `{rule}` ({count} approved)" for rule, count in sorted(candidates))
+    if not candidates:
+        lines.append("No class qualified.")
+    out.write("\n".join(lines) + "\n")
+
+
+def collect_approvals(args, start, end, coverage, files_seen, warnings):
+    local = "local approval events"
+    remote = "remote approval events"
+
+    def observations():
+        lines = approval_event_lines(args.approval_event_dir, start, local, coverage, files_seen, warnings)
+        yield from approval_events(lines, start, end, local, coverage, warnings)
+        if args.remote_approval_event_dir:
+            lines = (line for _, line in remote_lines(args, start, coverage, files_seen, warnings, approval=True))
+            yield from approval_events(lines, start, end, remote, coverage, warnings)
+        elif args.remote_host:
+            warnings.append("remote approval events unavailable without --remote-approval-event-dir")
+
+    events = list(elicitation_rows(observations(), start, args.remote_host))
+    claude = claude_rows(args, start, end, coverage, files_seen, warnings)
+    # Take the metadata snapshot after SSH so remote reads never pin the live WAL.
+    with open_chat_db(args) as db:
+        db.execute("BEGIN")
+        metadata = approval_metadata(db)
+        for label, row, cwd, transcript_workspace, fallback_host in chain(events, claude):
+            title, agent, host, workspace = metadata(row["session_id"], row["source"])
+            row["session_title"] = redact(title) or row.get("session_title")
+            row["agent"] = redact(agent) or row.get("agent")
+            row["host"] = redact(host) or redact(fallback_host)
+            if row["guard_or_policy"] == CLAUDE_PERMISSION:
+                row["harness"] = "claude"
+                row["agent"] = row["agent"] or "Claude Code"
+            else:
+                row["harness"] = row["agent"]
+            is_local = label == "Claude transcripts" or (
+                label == local and (not host or host == fallback_host)
+            )
+            row["cwd_class"] = cwd_class(cwd, workspace or transcript_workspace, local=is_local)
+            yield label, row
 
 
 def report_digest(path):
@@ -535,11 +925,14 @@ def prior_coverage(header, digest, sources):
         return {}, {}
     if digest is None or summary_field(header, "JSONL SHA-256") != digest:
         raise CoverageError("existing report pair could not be verified; use --force to replace it")
-    levels = summary_field(header, "Source coverage") or ""
-    events = summary_field(header, "Events seen") or ""
-    coverage = dict(field.partition("=")[::2] for field in levels.removesuffix(".").split(", "))
-    events_seen = dict(field.partition("=")[::2] for field in events.removesuffix(".").split(", "))
-    if coverage.keys() != sources or events_seen.keys() != sources or any(
+    def fields(*labels):
+        values = [summary_field(header, label) for label in labels]
+        return dict(field.partition("=")[::2] for value in values if value
+                    for field in value.removesuffix(".").split(", "))
+
+    coverage = fields("Source coverage", "Approval source coverage")
+    events_seen = fields("Events seen", "Approval events seen")
+    if coverage.keys() not in (sources, LEGACY_COVERAGE) or events_seen.keys() != coverage.keys() or any(
         level not in COVERAGE_LEVEL or not re.fullmatch(r"[0-9]{1,18}", events_seen[source])
         for source, level in coverage.items()
     ):
@@ -589,15 +982,22 @@ def publish_reports(args, name, temporary, coverage, files_seen, events_seen):
 
 def write_summary(out, day, start, end, counts, reasons, sessions, shapes, scope_pattern,
                   coverage, files_seen, events_seen, digest, warnings):
+    def source_fields(values, *, approval=False):
+        return ", ".join(f"{source}={value}" for source, value in values.items()
+                         if (source not in LEGACY_COVERAGE) == approval) + "."
+
     lines = [
         f"# Blocked tool-call report for {day} UTC", "",
         f"Window {start.isoformat()} to {end.isoformat()} (exclusive).",
         f"**Total observations** {sum(counts.values())}",
         "One record per source observation. A call can appear in more than one source.",
         "Runner proxy failures are unknown outcomes and can occur in other hook phases.",
-        "Source coverage: " + ", ".join(f"{source}={level}" for source, level in coverage.items()) + ".",
-        "Files seen: " + ", ".join(f"{source}={count}" for source, count in files_seen.items()) + ".",
-        "Events seen: " + ", ".join(f"{source}={count}" for source, count in events_seen.items()) + ".",
+        "Source coverage: " + source_fields(coverage),
+        "Files seen: " + source_fields(files_seen),
+        "Events seen: " + source_fields(events_seen),
+        "Approval source coverage: " + source_fields(coverage, approval=True),
+        "Approval files seen: " + source_fields(files_seen, approval=True),
+        "Approval events seen: " + source_fields(events_seen, approval=True),
         f"JSONL SHA-256: {digest}",
     ]
     lines.extend(f"\n> Warning: {warning}." for warning in warnings)
@@ -628,12 +1028,15 @@ def open_chat_db(args):
 def write_reports(args, name, start, end):
     warnings = []
     coverage = {"server": "unavailable", "history": "complete", "local runner": "unavailable",
-                "remote runner": "disabled"}
+                "remote runner": "disabled", "local approval events": "unavailable",
+                "remote approval events": "unavailable" if args.remote_host else "disabled",
+                "Claude transcripts": "unavailable"}
     files_seen = dict.fromkeys(coverage, 0)
     events_seen = dict.fromkeys(coverage, 0)
     counts = Counter(dict.fromkeys(SOURCES, 0))
     reasons, sessions, shapes = Counter(), Counter(), Counter()
     scope_pattern = False
+    approvals = []
     temporary = []
     args.output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -663,7 +1066,7 @@ def write_reports(args, name, start, end):
                     sessions[" · ".join(filter(None, (row["session_title"], sid))) or "Unknown"] += 1
                     command = row["command"]
                     if command:
-                        shapes[ID_SHAPE.sub("<id>", PATH_SHAPE.sub("<path>", command))] += 1
+                        shapes[shape_command(command)] += 1
                         if row["reason"].startswith(SCOPE) and re.search(r"[*?\[$]", command.replace(REDACTED, "")):
                             scope_pattern = True
 
@@ -688,6 +1091,12 @@ def write_reports(args, name, start, end):
                             db.execute("BEGIN")
                             write_rows(db, ((None, json.loads(line)) for line in spool), "remote runner")
 
+            for label, row in collect_approvals(args, start, end, coverage, files_seen, warnings):
+                approvals.append(row.copy())
+                row.pop("candidate_rule")
+                events_seen[label] += 1
+                out.write(json.dumps(row, ensure_ascii=True) + "\n")
+
             out.flush()
             os.fsync(out.fileno())
 
@@ -696,6 +1105,7 @@ def write_reports(args, name, start, end):
             temporary.append(Path(out.name))
             write_summary(out, name, start, end, counts, reasons, sessions, shapes, scope_pattern,
                           coverage, files_seen, events_seen, digest, warnings)
+            approval_summary(out, approvals)
             out.flush()
             os.fsync(out.fileno())
         for warning in warnings:
@@ -704,7 +1114,8 @@ def write_reports(args, name, start, end):
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
-    print(f"{name} UTC: " + ", ".join(f"{source}={counts[source]}" for source in SOURCES))
+    print(f"{name} UTC: " + ", ".join(f"{source}={counts[source]}" for source in SOURCES)
+          + f", approval_prompts={len(approvals)}")
 
 
 
@@ -714,11 +1125,11 @@ def parse_bound(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--date", type=date.fromisoformat, help="UTC report day (default: yesterday)")
     parser.add_argument("--since", help="inclusive ISO 8601 start (naive timestamps are UTC)")
     parser.add_argument("--until", help="exclusive ISO 8601 end (naive timestamps are UTC)")
-    parser.epilog = "Custom windows use both normalized UTC bounds in the report filenames."
+    parser.epilog = __doc__.split("\n\n", 1)[1]
     parser.add_argument("--home", type=Path, default=os.environ.get("FM_HOME") or CODE_ROOT,
                         help="Firstmate home")
     parser.add_argument("--data-dir", type=Path, default=os.environ.get("OMNIGENT_DATA_DIR") or Path.home() / ".omnigent",
@@ -732,6 +1143,10 @@ def main():
                         help="absolute remote runner log path (remote find must support -newermt @epoch)")
     parser.add_argument("--local-log-timezone", help="IANA zone for local logs, defaults to the host time zone")
     parser.add_argument("--remote-log-timezone", help="IANA zone for remote logs, required with --remote-host")
+    parser.add_argument("--approval-event-dir", type=Path, help="full session event JSONL directory (see format above)")
+    parser.add_argument("--remote-approval-event-dir", help="absolute remote full session event JSONL directory")
+    parser.add_argument("--claude-config-dir", action="append", type=Path,
+                        help="scan this Claude config root (repeatable, defaults to ~/.claude* roots)")
     parser.add_argument("--remote-timeout", type=float, default=REMOTE_TIMEOUT, help="SSH scan deadline in seconds")
     parser.add_argument("--force", action="store_true",
                         help="allow replacing an unverifiable report or one with greater source coverage")
@@ -740,6 +1155,8 @@ def main():
         not args.remote_runner_dir or not args.remote_runner_dir.startswith("/") or not args.remote_log_timezone
     ):
         parser.error("--remote-host requires an absolute --remote-runner-dir and --remote-log-timezone")
+    if args.remote_approval_event_dir and (not args.remote_host or not args.remote_approval_event_dir.startswith("/")):
+        parser.error("--remote-approval-event-dir requires an absolute path and --remote-host")
     if not math.isfinite(args.remote_timeout) or args.remote_timeout <= 0:
         parser.error("--remote-timeout must be a finite positive number")
     try:
@@ -762,6 +1179,7 @@ def main():
     args.server_log_dir = args.server_log_dir or args.data_dir / "logs/server"
     args.runner_log_dir = args.runner_log_dir or args.data_dir / "logs/runner"
     args.output_root = args.output_root or args.home / "data/blocked-tool-calls"
+    args.approval_event_dir = args.approval_event_dir or args.server_log_dir
     try:
         write_reports(args, name, start, end)
     except CoverageError as error:
